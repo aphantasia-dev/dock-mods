@@ -24,7 +24,7 @@ type Item = {
 // The app's own cards lie over the list, unseen, to be pressed and selected. They leave only the handles free,
 // so the pointer comes here from those alone. `isStill` while a card is edited or some are selected: then none moves.
 // `heads` tells which sections, the running cards, the others and the done ones, have a heading, `head` lines high. The app draws it.
-type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; heads: boolean[]; head: number; text: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
+type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; heads: boolean[]; head: number; text: number; side: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
 type Held = { id: number; from: number; y: number; grab: number; isMoving: boolean }
 // The order while a card is held, and after that until the mod has stored it.
 type Live = { order: number[]; edits: number; held: Held | null; lit?: number; asked: number[]; check?: () => void }
@@ -42,7 +42,7 @@ const START = 0.25 // a pointer that moves less than this is a click
 // Kept beside the instance's state, which is a frame behind: a quick press comes up before it is drawn.
 const lives = new WeakMap<object, Live>()
 
-const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, heads, head, text, light }, surface) => {
+const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, heads, head, text, side, light }, surface) => {
   const { Box, Text } = surface.elements
   const live = lives.get(surface) ?? { order: [], edits, held: null, asked: [] }
   lives.set(surface, live)
@@ -142,7 +142,7 @@ const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictu
         </Box>
         <Box flexShrink={0} width={text} flexDirection="column" gap={INNER}>
           {card.isTagged && tags}
-          <Box flexDirection="column" gap={0}>
+          <Box flexDirection="column" gap={0} paddingRight={side}>
             {card.parts!.flatMap((part, at) => [
               at > 0 && (
                 <Box flexDirection="row" height={1} alignItems="center">

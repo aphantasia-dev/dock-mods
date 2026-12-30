@@ -289,6 +289,7 @@ const growRows = (before: string, text: string, columns: number) => {
 // Beside a card's text.
 const HANDLE = 4 // columns up to a movable card's text
 const BESIDE = HANDLE + 1.2 // and what is free after it
+const SIDE = 2 // columns the text ends before that, to be clear of a running card's light
 const BUTTONS = 25.5 // columns the buttons under a card's text take
 const ENDS = { row: 1.4, gap: 0.3 } // lines, of the row with those, and the space over it
 // As WIDTHS, but exact, three digits each in 500ths of a column: the fonts the app offers (Segoe UI, Anthropic Sans, Atkinson
@@ -368,8 +369,8 @@ const settled = (text: string, room: number, table: string) => {
 }
 // The lines are those in each of the fonts.
 const cardText = kept((text, columns) => {
-  const drawn = settled(text, columns - BESIDE, FONTS[font]!).text
-  return { text: drawn, lines: FONTS.map(table => settled(drawn, columns - BESIDE, table).lines) }
+  const drawn = settled(text, columns - BESIDE - SIDE, FONTS[font]!).text
+  return { text: drawn, lines: FONTS.map(table => settled(drawn, columns - BESIDE - SIDE, table).lines) }
 })
 // With that setting a card shows so many lines at most, and no images, until it is opened.
 const FOLDED = 2
@@ -379,7 +380,7 @@ const firstLines = kept((text, columns) => {
   let [least, most] = [0, Math.min(text.length, 600)]
   while (least < most) {
     const length = Math.ceil((least + most) / 2)
-    if (settled(cut(length), columns - BESIDE, FONTS[font]!).lines <= FOLDED) least = length
+    if (settled(cut(length), columns - BESIDE - SIDE, FONTS[font]!).lines <= FOLDED) least = length
     else most = length - 1
   }
   return cut(least)
@@ -1836,7 +1837,7 @@ export const register: Register = (on, options) => {
           paddingBottom={PAD / 2}
         >
           {!mine && tag}
-          {card === edited ? framed(entryField) : <Box {...(isListed && { width: bodyColumns - BESIDE })} flexDirection="column" gap={0}>{body}</Box>}
+          {card === edited ? framed(entryField) : <Box {...(isListed && { width: bodyColumns - BESIDE })} paddingRight={SIDE} flexDirection="column" gap={0}>{body}</Box>}
           {!Svg && card.images?.length ? <Text dimColor>{`Images: ${card.images.length}`}</Text> : null}
           <Box flexDirection="row" alignItems="center" height={ENDS.row} gap={0} {...(isListed && { width: bodyColumns - BESIDE })}>
             {mine && tag}
@@ -1986,7 +1987,7 @@ export const register: Register = (on, options) => {
           <Box flexDirection="column">
             {/* As high as the app's own cards, by which the list finds the font. */}
             <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="column">
-              <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads: heads.map(head => head !== ''), head: HEAD, text: bodyColumns - BESIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
+              <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads: heads.map(head => head !== ''), head: HEAD, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
             </Box>
             <Box flexDirection="column" marginLeft={HANDLE} gap={1}>
               {cards.flatMap((card, at) => [headOf(at, -HANDLE), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}

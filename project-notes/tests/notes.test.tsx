@@ -1397,6 +1397,18 @@ test('long cards show two lines until they are opened, and are used and changed 
   await ui.unmount()
 })
 
+test('the text of a card ends before the place of the light', async ($, on) => {
+  world(on, { isCards: true, [CARDS]: [{ id: 1, text: LONG }] })
+  await $.session.start(START)
+  const ui: any = await $.ui.mount(BAND)
+  const { side } = (await ui.find({ type: 'Client', key: 'list' })).props.props
+  // In the list, and in the app's own card over it, or a press and a selection would be beside the words.
+  const ends = async (where: object) => (await ui.findAll({ type: 'Box', ...where })).filter((b: any) => b.props.paddingRight === side).length
+  expect(side).toBeGreaterThan(0)
+  expect([await ends({ in: 'list' }), await ends({})]).toEqual([1, 1])
+  await ui.unmount()
+})
+
 test('cards are shown in full without that setting', async ($, on) => {
   world(on, { isCards: true, [CARDS]: [{ id: 1, text: LONG }] })
   await $.session.start(START)
