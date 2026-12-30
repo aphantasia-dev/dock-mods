@@ -8,6 +8,7 @@ A simple notepad beside the chat in the Code tab of the Claude desktop app. Each
 
 - **Saves while you type.** The top right says when everything is saved.
 - **Stays with the project.** Open it in another session of the same project and the same text is there. If two sessions change it at the same moment, both texts are kept.
+- **Comes along.** When a chat without a folder moves to a project, its notes move with it.
 
 For separate ideas or tasks, there is [Cards](../project-cards). Both share one panel, each with its own tab.
 

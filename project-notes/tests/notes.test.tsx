@@ -15,7 +15,7 @@ const GAME = 'notes:d:/game'
 // Stands for the engine: a store the test can also write to, as another session would.
 const world = (on: any, entries: Record<string, unknown> = {}) => {
   const clock = mock.clock(on)
-  const state = { root: 'D:\\Game', repo: null as null | string, isBroken: false, toasts: [] as string[] }
+  const state = { root: 'D:\\Game', repo: null as null | string, isBroken: false, toasts: [] as string[], onDelete: async () => {} }
   const store = new Map(Object.entries(entries).map(([k, value]) => [k, { value, version: 1 }]))
   on('store.get', (_: any, e: any) => {
     const held = store.get(e.key) ?? { value: undefined, version: 0 }
@@ -29,7 +29,8 @@ const world = (on: any, entries: Record<string, unknown> = {}) => {
     store.set(e.key, { value: e.value, version: version + 1 })
     return { value: want === undefined ? undefined : { isSet: true, version: version + 1 } }
   })
-  on('store.delete', (_: any, e: any) => {
+  on('store.delete', async (_: any, e: any) => {
+    await state.onDelete()
     store.delete(e.key)
     return { value: undefined }
   })
@@ -380,4 +381,52 @@ test('updated in an open session, its tab gets what the version before did not h
   on('state.set', { plugin: 'project-notes', key: 'tab' } as any, (_: any, e: any, next: any) => (said.push(e.value), next(e)))
   await $.session.start(START)
   expect(said.at(-1)?.path).toMatch(/^M/)
+})
+
+const SCRATCH = 'C:\\Data\\scratch-workspaces\\a\\scratch-1'
+const OLD = 'notes:c:/data/scratch-workspaces/a/scratch-1'
+test('the notes of a chat without a folder come along when it moves to a project', async ($, on) => {
+  const { clock, state, store } = world(on, { [OLD]: 'buy milk', [GAME]: 'fix snow' })
+  state.root = SCRATCH
+  await $.session.start(START)
+  const ui = await $.ui.mount(OUT)
+  expect((await field(ui)).props.value).toBe('buy milk')
+  await ui.input({ key: (await field(ui)).key, text: 'buy milk\nand bread', kind: 'change' })
+  state.root = 'D:\\Game'
+  await clock.advance(4000)
+  expect(store.get(GAME)?.value).toBe('fix snow\n\nbuy milk\nand bread')
+  expect((await field(ui)).props.value).toBe('fix snow\n\nbuy milk\nand bread')
+  expect(store.get(OLD)?.value).toBe('buy milk\nand bread') // for another chat there
+
+  // From one project to another they stay.
+  state.root = 'D:\\Other'
+  await clock.advance(2000)
+  expect(store.get('notes:d:/other')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('what is typed at the very moment of the move comes along too, once', async ($, on) => {
+  const { clock, state, store } = world(on, { [OLD]: 'buy milk' })
+  state.root = SCRATCH
+  await $.session.start(START)
+  const ui = await $.ui.mount(OUT)
+  const { key } = await field(ui)
+  let typed = 0
+  state.onDelete = async () => {
+    typed += 1
+    await ui.input({ key, text: 'buy milk\nand bread', kind: 'change' })
+  }
+  state.root = 'D:\\Game'
+  await clock.advance(4000)
+  expect(typed).toBe(1)
+  expect(store.get(GAME)?.value).toBe('buy milk\nand bread')
+  expect((await field(ui)).props.value).toBe('buy milk\nand bread')
+  await ui.unmount()
+})
+
+test('they also come along when the mod was unloaded while the chat moved', async ($, on) => {
+  const { store } = world(on, { [OLD]: 'buy milk', 'home:s1': OLD.slice(6) })
+  await $.session.start(START)
+  expect(store.get(GAME)?.value).toBe('buy milk')
+  expect(store.has('home:s1')).toBe(false)
 })

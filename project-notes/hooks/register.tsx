@@ -5,6 +5,7 @@ import type { Pad } from '../types'
 import { eventOf, inTurn, none, send, tableOf, take } from './overlay'
 import type { Look } from './overlay'
 import { hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
+import { findProject, NO_FOLDER } from './project'
 
 const EMPTY: Pad = { key: '', text: '', version: 0, edition: 0 }
 const pad = atom({ plugin: 'project-notes', key: 'pad' } as const, EMPTY, { shape: 'pad-1' })
@@ -37,12 +38,6 @@ const COVERS = [
   ]),
 ]
 
-// Git and the session spell one Windows folder differently (slashes, case).
-const normalize = (path: string) => {
-  const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '')
-  return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed
-}
-
 // Typed but not saved yet.
 let draft: string | undefined
 let lastSeen: string | undefined
@@ -60,7 +55,6 @@ const GUTTER = 1.45 // columns: the 10 pixels the app keeps for a scrollbar at t
 const CLEAR = '#00000000'
 const OPEN_PICTURE =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-9 -9 42 42"><style>*{fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.93}@media(prefers-color-scheme:light){*{stroke:#000}}</style><path d="M5.5 4.5h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2zM13 4.5v15M16 8.5h1.5M16 12h1.5"/></svg>'
-let root = ''
 let key = ''
 let timers: Timer[] = []
 let queue: Promise<void> = Promise.resolve()
@@ -83,13 +77,28 @@ const showNotes = async ($: EngineInterface) => {
   return showPanel($)
 }
 
+// Below what the project has. `before` is what was brought already, to put the new text in its place.
+const bringNotes = async ($: EngineInterface, from: string, to: string, before = '') => {
+  const brought = await $.store.get(`notes:${from}`)
+  if (typeof brought !== 'string' || brought.trim() === '') return true
+  for (let tries = 0; tries < 3; tries++) {
+    const { value, version } = await $.store.get(`notes:${to}`, { isVersioned: true })
+    const own = typeof value === 'string' ? value.trimEnd() : ''
+    if (own.includes(brought.trim())) return true // another chat of that folder brought them
+    const old = before.trim()
+    const both = old !== '' && own.includes(old) ? own.replace(old, () => brought) : own === '' ? brought : `${own}\n\n${brought}`
+    if ((await $.store.set(`notes:${to}`, both, { ifVersion: version })).isSet) return true
+  }
+  return false
+}
+
 const load = async ($: EngineInterface) => {
-  const now = await $.session.root()
-  if (now !== root) {
-    // The repository's root, so a worktree shares its project's notes.
-    const repo = await $.session.repo().catch(() => null)
-    key = `notes:${normalize(repo?.root ?? now)}`
-    root = now
+  key = `notes:${await findProject($, (from, to) => bringNotes($, from, to))}`
+  const last = await read($, pad)
+  if (draft !== undefined && last.key !== key && NO_FOLDER.test(last.key)) {
+    // Typed just as the chat moved.
+    await save($)
+    await bringNotes($, last.key.slice('notes:'.length), key.slice('notes:'.length), last.text)
   }
   const { value, version } = await $.store.get(key, { isVersioned: true })
   const shown = await read($, pad)

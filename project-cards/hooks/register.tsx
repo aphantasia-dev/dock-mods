@@ -7,6 +7,7 @@ import type { Look } from './overlay'
 import { runSettings } from './settings'
 import type { Flow, Card, Deck, Picture, Run, Step } from '../types'
 import { hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
+import { findProject } from './project'
 
 const NO_CARDS: Deck = { key: '', cards: [], version: 0, steps: [], archive: [], archived: 0 }
 const deck = atom({ plugin: 'project-cards', key: 'deck' } as const, NO_CARDS, { shape: 'deck-2' })
@@ -14,7 +15,7 @@ const deck = atom({ plugin: 'project-cards', key: 'deck' } as const, NO_CARDS, {
 const isAdjusting = atom({ plugin: 'project-cards', key: 'isAdjusting' } as const, false)
 const TICK_MS = 1000
 // What the person set, as plugin.json names it. The app starts this mod anew when one of them changes.
-const setting = { isLast: false, isShort: false, deletes: false, model: 'sonnet' }
+const setting = { isLast: false, isShort: false, deletes: false, offers: true, model: 'sonnet' }
 // The desktop app cuts a field's text at 16384 characters.
 const FIELD_MAX = 16384
 // The desktop app leaves 8px over and below a field's text and 12px at its sides. So the field sits 4px inside an outlined
@@ -42,12 +43,6 @@ const COVERS = [
     { bottom: 0, right: 0, ...size },
   ]),
 ]
-
-// Git and the session spell one Windows folder differently (slashes, case).
-const normalize = (path: string) => {
-  const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '')
-  return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed
-}
 
 const STEPS_MAX = 10
 // Of deleted cards, for each project. The second is in characters, since the app keeps at most 4 MB for all that this mod stores.
@@ -102,6 +97,8 @@ const running = new Set<number>()
 // The cards being sent by their Start button right now, and the one that asks first since something runs already.
 const starts = new Set<number>()
 let turn: string | undefined // Claude's reply that is running
+// The running cards whose work still has to wait, by Claude's word: not done when the reply ends.
+const held = new Set<number>()
 let asking: { cardsKey: string; id: number; question: string } | undefined
 // The three as they are now, for when this mod starts anew in between, as after a change of its settings.
 const flow = atom({ plugin: 'project-cards', key: 'flow' } as const, { used: [], sent: [], running: [] } as Flow)
@@ -118,7 +115,6 @@ const nameOf = ({ name }: Run) => name ?? 'Other session'
 let near: number | undefined
 const OLD_PANE = 'project-cards' // of the versions before the shared panel
 const GUTTER = 1.45 // columns: the 10 pixels the app keeps for a scrollbar at the right, for the left
-let root = ''
 let key = ''
 let timers: Timer[] = []
 let queue: Promise<void> = Promise.resolve()
@@ -391,7 +387,7 @@ const DRAWN_MAX = 95000
 const MOVABLE_MAX = 250
 const NAMED_MAX = 100 // more cards than that have names only around the pointer
 const imagesOf = (cards: (Card | undefined)[]) => cards.flatMap(card => card?.images ?? [])
-const tagsCost = ({ id, original, done, parts }: Card) => (setting.isShort ? 290 : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (elsewhere.has(id) ? 200 : 0)
+const tagsCost = ({ id, original, done, parts, waits }: Card) => (setting.isShort ? 290 : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (waits ? 200 : 0) + (elsewhere.has(id) ? 200 : 0)
 const shownTexts = (cards: Card[], thumbs: number) => {
   if (cards.length > MOVABLE_MAX) return
   const others = cards.reduce((sum, card) => sum + 220 + (cards.length < NAMED_MAX ? 125 : 0) + tagsCost(card) + imagesOf([card]).length * 150, thumbs + 6000)
@@ -408,7 +404,7 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const COMBINED = 'merged' // the app's purple for merged work
 const FILL = '#8989891f' // of a card, and its outline. Short, since the app counts what is drawn
 const SOFT = '#8989893d'
-const TINTS: Record<string, string> = { [COMBINED]: '#9676f029', claude: '#d9775726', success: '#4caf4a26', '': FILL } // behind a tag, by its color
+const TINTS: Record<string, string> = { [COMBINED]: '#9676f029', claude: '#d9775726', success: '#4caf4a26', warning: '#d9a02129', '': FILL } // behind a tag, by its color
 const DONE = '✓ Done'
 // The running cards come first and the done ones last, each under a heading. Only shown that way: the order in the store stays,
 // so a card is back in its place when it is stopped or not done after all.
@@ -779,11 +775,11 @@ const restoreCard = ($: EngineInterface, cardsKey: string, id: number) => {
   })
 }
 
-const putCard = async ($: EngineInterface, cardsKey: string, text: string, images: Picture[] = []) => {
+const putCard = async ($: EngineInterface, cardsKey: string, text: string, images: Picture[] = [], waits?: string) => {
   // The version grows with every write, so it names one card only.
   let card: Card | undefined
   const isAdded = await editCards($, cardsKey, (cards, id) => {
-    card = images.length > 0 ? { id, text, images } : { id, text }
+    card = { id, text, ...(images.length > 0 && { images }), ...(waits && { waits }) }
     return { cards: setting.isLast ? [...cards, card] : [card, ...cards] }
   })
   return isAdded ? card : undefined
@@ -1034,6 +1030,56 @@ const startCard = async ($: EngineInterface, cardsKey: string, card: Card, isSur
   }
 }
 
+// For work that something outside holds up. Claude calls it, and the person decides in the app's own question.
+const LATER = {
+  name: 'save_for_later',
+  title: 'Save for later',
+  description: `Offers the person a card for work that something outside this conversation holds up right now, such as a service that is down or delayed, an approval already requested from someone else, or a limit that resets later. It asks them itself, so do not ask first.
+Call it only when all of this is true:
+- Something they asked for is left to do.
+- Only waiting helps. Trying again now or doing it another way does not, and it is not a mistake or a bug you could look into.
+- You have finished everything else that you could.
+Never call it for an ordinary error, an idea, or something that only waits for the person's own answer or action here. Once for each thing that holds work up, and not again after a no, unless they ask for it.
+If you were asked to do work from such a card and it is still held up, call it again with the same input: then the card stays.`,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'What is left to do, in three to six words, such as "Add the slider link"' },
+      waiting_for: { type: 'string', description: 'What holds it up, in one to three words, such as "GitHub"' },
+      task: { type: 'string', description: "What is left to do, as a message to a new Claude that knows nothing of this conversation: what to check first, then what to do, with the names, paths and links it needs. One to three short sentences in the person's language." },
+    },
+    required: ['title', 'waiting_for', 'task'],
+  },
+  isDeferred: false, // or Claude would not think of it
+} as const
+const [SAVE, SKIP] = ['Save as card', 'Not now']
+
+const line = (value: unknown) => String(value ?? '').trim().replace(/\s+/g, ' ')
+
+// Says what Claude is told.
+const offerCard = async ($: EngineInterface, input: { title?: unknown; waiting_for?: unknown; task?: unknown }) => {
+  const [title, waits] = [cut(line(input.title ?? input.task), 60), cut(line(input.waiting_for), 30)]
+  const text = String(input.task ?? '').trim()
+  if (waits === '' || text === '') return 'Nothing was offered: waiting_for and task both need words.'
+  if (!setting.offers || (await isOff($))) return 'These cards are turned off here. Tell the person in your reply what is left to do.'
+  const still = (await read($, deck)).cards.filter(card => card.waits && running.has(card.id))
+  if (still.length > 0) {
+    for (const { id } of still) held.add(id)
+    return 'The card stays, so the person can start it again later. Tell them that it still has to wait.'
+  }
+  let answer: string
+  try {
+    answer = await $.ui.ask(`"${title}" has to wait for ${waits}. Save it as a card?`, { options: [SAVE, SKIP], header: 'Card' })
+  } catch {
+    return 'The person did not answer, and nothing was saved. Do not ask again. Tell them in your reply what is left to do.'
+  }
+  if (answer === SKIP) return 'The person does not want a card for this. Do not offer it again.'
+  if (answer !== SAVE) return `Nothing was saved. The person answered: ${answer}`
+  let card: Card | undefined
+  await enqueue(async () => void (card = await putCard($, (await read($, deck)).key, text, [], waits)))
+  return card ? `Saved as a card marked "Waiting for ${waits}". The person can press Start on it later. Do not work on it now.` : 'The card could not be saved. Tell the person in your reply what is left to do.'
+}
+
 // Whether a message still has a card's text: half of its words, since the person can change it before sending.
 const NOT_TYPED = ['task-notification', 'peer', 'peer-send-message', 'plugin']
 const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu))
@@ -1105,14 +1151,33 @@ const endCards = ($: EngineInterface, ids = [...running]) => {
   $.ui.invalidate('ui.render')
 }
 
-const load = async ($: EngineInterface) => {
-  const now = await $.session.root()
-  if (now !== root) {
-    // The repository's root, so a worktree shares its project's cards.
-    const repo = await $.session.repo().catch(() => null)
-    key = `cards:${normalize(repo?.root ?? now)}`
-    root = now
+// What a chat without a folder has comes along when it moves to a project (./project.ts).
+const bringCards = async ($: EngineInterface, from: string, to: string) => {
+  const [home, cardsKey] = [`cards:${from}`, `cards:${to}`]
+  // An id is one of the old list's versions, so here another card can have it.
+  let id = (await $.clock.now()) * 1000
+  const ids = new Map<number, number>()
+  const renew = <T extends Omit<Card, 'images'>>(card: T): T => {
+    ids.set(card.id, ++id)
+    return { ...card, id, ...(card.parts && { parts: card.parts.map(renew) }) }
   }
+  const archive = toCards(await $.store.get(archiveKey(home))).map(renew)
+  const cards = toCards(await $.store.get(home)).map(renew) // last, since a part can have the id of a card
+  if (cards.length > 0 && !(await editCards($, cardsKey, own => ({ cards: [...cards, ...own] })))) return false
+  if (archive.length > 0) await editArchive($, cardsKey, own => fitting([...archive, ...own])).catch(() => undefined) // the old one stays
+  for (const set of [running, held]) for (const old of [...set]) if (set.delete(old) && ids.has(old)) set.add(ids.get(old)!)
+  for (const map of [used, sent] as Map<number, any>[])
+    for (const [old, value] of [...map]) if (map.delete(old) && ids.has(old)) map.set(ids.get(old)!, value)
+  await keepFlow($)
+  if (edit?.cardsKey === home && ids.has(edit.id)) {
+    edit = { ...edit, cardsKey, id: ids.get(edit.id)! }
+    await $.store.set(await editKey($), { cardsKey, id: edit.id, text: edit.text })
+  }
+  return true
+}
+
+const load = async ($: EngineInterface) => {
+  key = `cards:${await findProject($, (from, to) => bringCards($, from, to))}`
   await loadCards($, key)
 }
 
@@ -1614,6 +1679,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     const run = elsewhere.get(card.id)
     const texts = (isShort: boolean) => [
       { of: 'session', text: run && `↗ ${cut(nameOf(run), isShort ? 14 : 30)}`, color: 'success' },
+      { of: 'waits', text: card.waits && !card.done && !isRunning(card) && `◷ ${isShort ? '' : 'Waiting for '}${card.waits}`, color: 'warning' },
       { of: 'parts', text: card.parts && `❐ ${card.parts.length} cards${isShort ? '' : ' combined'}`, color: COMBINED },
       { of: 'words', text: waiting.has(card.id) ? '✦ Adjusting…' : card.original !== undefined && (isShort ? '✦ AI' : '✦ Enhanced with AI'), color: 'claude' },
       { of: 'done', text: isDone(card) && DONE, color: 'success' },
@@ -2013,6 +2079,7 @@ export const register: Register = (on, options) => {
   setting.isLast = options.newCards === 'At the bottom'
   setting.isShort = options.longCards === 'Two lines'
   setting.deletes = options.finishedCards === 'Delete'
+  setting.offers = options.waitingCards !== 'Off'
   setting.model = String(options.model ?? 'Sonnet').toLowerCase()
   on('command.run', { command: 'cards' }, async ($, e) => {
     if (await isOff($)) return { text: 'Cards is turned off here. To turn it on, click its icon in the toolbar or type:\n/mods cards' }
@@ -2021,6 +2088,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'cards', description: 'Open the cards beside the chat, add one, or see the archive', argumentHint: '[add text | archive | undo | delete done | adjust on | settings | close]', immediate: true }).catch(() => undefined) // another mod can have the name
+    if (setting.offers) await $.tool.register(LATER).catch(() => undefined)
     await $.ui.close({ id: OLD_PANE }).catch(() => undefined)
     const before = await read($, flow)
     for (const [id, text] of before.used) used.set(id, text)
@@ -2035,6 +2103,9 @@ export const register: Register = (on, options) => {
     timers = [$.clock.every(TICK_MS, () => void enqueue(() => tick($))), await startPanel($)]
     return started
   })
+
+  // Answered here, it needs no permission first: all it does is ask the person.
+  on('tool.call', { tool: 'mcp__project-cards__save_for_later' }, async ($, e) => ({ result: await offerCard($, e as { title?: unknown; waiting_for?: unknown; task?: unknown }) }))
 
   on('session.end', async ($, e, next) => {
     await enqueue(() => saveEntry($, true).catch(() => undefined))
@@ -2084,13 +2155,15 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
     const ids = [...running]
+    const done = ids.filter(id => !held.has(id))
     if (e.agentId === undefined && turn === e.turnId) turn = undefined
     if (e.agentId !== undefined || ids.length === 0) return ended
     if (e.reason === 'answer')
       await enqueue(async () => {
         const { key: cardsKey } = await read($, deck)
-        await (setting.deletes ? removeCards($, cardsKey, card => ids.includes(card.id)) : markDone($, cardsKey, ids, true))
+        await (setting.deletes ? removeCards($, cardsKey, card => done.includes(card.id)) : markDone($, cardsKey, done, true))
       })
+    held.clear()
     endCards($, ids)
     return ended
   })

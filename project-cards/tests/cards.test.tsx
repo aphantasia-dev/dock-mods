@@ -1630,3 +1630,110 @@ test('Start sends a card at once, and asks first while a task runs', async ($, o
   expect(await lights()).toBe(0)
   await ui.unmount()
 })
+
+test('Claude offers a card for work that has to wait, and only a yes saves it', async ($, on) => {
+  const { store } = world(on, { [CARDS]: [{ id: 90, text: 'Fix the jump' }] })
+  const tools: any[] = []
+  const asked: any[] = []
+  let answer: string | undefined = 'Not now'
+  on('tool.register', (_: any, e: any) => (tools.push(e), { value: { tool: `mcp__project-cards__${e.name}` } }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: any, { questions }: any) => {
+    asked.push(questions[0])
+    return answer === undefined ? { deny: 'dismissed' } : { result: { questions, answers: { [questions[0].question]: answer } } }
+  })
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  const tags = async () => JSON.stringify((await ui.findAll({ type: 'Client' })).flatMap((list: any) => list.props.props.cards.flatMap((card: any) => card.tags)))
+  expect(tools).toMatchObject([{ name: 'save_for_later', isDeferred: false }])
+  const offer = async () => String((await $.tool.call({ tool: 'mcp__project-cards__save_for_later', title: 'Slider link', waiting_for: 'GitHub', task: 'Add the slider link' } as any) as any).result)
+
+  expect(await offer()).toContain('does not want')
+  expect(asked[0].question).toBe('"Slider link" has to wait for GitHub. Save it as a card?')
+  answer = undefined
+  expect(await offer()).toContain('did not answer')
+  answer = 'Add it to the README too'
+  expect(await offer()).toContain('Add it to the README too')
+  expect(texts(store)).toEqual(['Fix the jump'])
+
+  answer = 'Save as card'
+  expect(await offer()).toContain('Saved')
+  expect(store.get(CARDS)!.value[0]).toMatchObject({ text: 'Add the slider link', waits: 'GitHub' })
+  expect(await tags()).toContain('Waiting for GitHub')
+
+  // Started and still held up, it stays without a question, and it is done once it works.
+  const { id } = store.get(CARDS)!.value[0]
+  const reply = async (turnId: string, during = async () => {}) => {
+    await ui.press({ key: `start-${id}` })
+    await $.turn.start({ turnId, text: 'Add the slider link' })
+    await during()
+    await $.turn.complete({ turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as any)
+  }
+  const count = asked.length
+  await reply('t1', async () => expect(await offer()).toContain('stays'))
+  expect(asked).toHaveLength(count)
+  expect(store.get(CARDS)!.value[0].done).toBeUndefined()
+  expect(await tags()).toContain('Waiting for GitHub')
+  await reply('t2')
+  expect(store.get(CARDS)!.value[0].done).toBe(true)
+  expect(await tags()).not.toContain('Waiting for GitHub')
+  await ui.unmount()
+})
+
+test('with waiting cards off, Claude has no such tool', { options: { waitingCards: 'Off' } }, async ($, on) => {
+  const tools: any[] = []
+  world(on)
+  on('tool.register', (_: any, e: any) => (tools.push(e), { value: { tool: e.name } }))
+  await $.session.start(START)
+  expect(tools).toEqual([])
+})
+
+const SCRATCH = 'C:\\Data\\scratch-workspaces\\a\\scratch-1'
+const OLD_CARDS = 'cards:c:/data/scratch-workspaces/a/scratch-1'
+test('the cards of a chat without a folder come along when it moves to a project', async ($, on) => {
+  const old = [
+    { id: 3, text: 'Add the slider link', waits: 'GitHub' },
+    { id: 2, text: 'one\n---\ntwo', parts: [{ id: 0, text: 'one' }, { id: 1, text: 'two' }] },
+  ]
+  const { state, store, clock } = world(on, { [OLD_CARDS]: old, [CARDS]: [{ id: 3, text: 'Fix the jump' }] })
+  state.root = SCRATCH
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'start-3' })
+  await $.turn.start({ turnId: 't1', text: 'Add the slider link' })
+
+  state.root = 'D:\\Game'
+  await clock.advance(1000)
+  expect(texts(store)).toEqual(['Add the slider link', 'one\n---\ntwo', 'Fix the jump'])
+  const now = store.get(CARDS)!.value
+  expect(new Set(now.flatMap((card: any) => [card.id, ...(card.parts ?? []).map((part: any) => part.id)])).size).toBe(5)
+  expect(store.get(OLD_CARDS)!.value).toEqual(old) // for another chat there
+
+  // The one Claude worked on meanwhile is done, and not the one that has its old number here.
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as any)
+  expect(store.get(CARDS)!.value.map((card: any) => card.done)).toEqual([true, undefined, undefined])
+  await clock.advance(3000)
+  expect(texts(store)).toHaveLength(3) // once
+
+  // From one project to another they stay.
+  state.root = 'D:\\Other'
+  await clock.advance(1000)
+  expect(store.get('cards:d:/other')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('they also come along when the mod was unloaded while the chat moved', async ($, on) => {
+  const { store } = world(on, { [OLD_CARDS]: [{ id: 0, text: 'Add the slider link', waits: 'GitHub' }], [`archive:${OLD_CARDS}`]: [{ id: 0, text: 'Archived' }], 'home:s1': OLD_CARDS.slice(6), 'home:s2': 'c:/data/scratch-workspaces/b' })
+  await $.session.start(START)
+  expect(store.get(CARDS)!.value).toMatchObject([{ text: 'Add the slider link', waits: 'GitHub' }])
+  expect(store.get(`archive:${CARDS}`)!.value).toMatchObject([{ text: 'Archived' }])
+  expect(store.has('home:s1')).toBe(false)
+  expect(store.has('home:s2')).toBe(true)
+})

@@ -1,6 +1,6 @@
 {
   "name": "project-notes",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "A notepad beside the chat, with a separate text for each project",
   "license": "MIT",
   "types": "./types/index.d.ts"

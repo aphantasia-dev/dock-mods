@@ -69,6 +69,10 @@ If your repository holds several mods, list each one with a `git-subdir` source 
 
 The settings page itself comes from `userConfig` in your `plugin.json`.
 
+### Keeping something for each project
+
+A chat without a folder has a temporary one, and moves to a real project once Claude knows where the work is. What your mod saved under the temporary folder would be left behind. So do not ask for the folder yourself: copy `hooks/project.ts` from `project-notes`. Its first lines show how to use it, and what you saved then comes along.
+
 ### A tab in the shared panel
 
 Notes, Cards and the settings share one panel beside the chat. To give your mod a tab there, copy `hooks/panel.tsx` from `project-notes`, change the two lines under its imports, and declare the type `Tab` from its `types/index.d.ts` in yours. `project-notes/hooks/register.tsx` shows how it is used. No other mod has to know yours.

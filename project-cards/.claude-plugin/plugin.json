@@ -1,6 +1,6 @@
 {
   "name": "project-cards",
-  "version": "0.7.0",
+  "version": "0.8.2",
   "description": "Cards beside the chat for the ideas and tasks of each project",
   "license": "MIT",
   "types": "./types/index.d.ts",
@@ -34,6 +34,16 @@
         "Delete"
       ],
       "default": "Mark as done"
+    },
+    "waitingCards": {
+      "type": "string",
+      "title": "Waiting cards",
+      "description": "Claude asks whether to save a card when something outside holds up your work, such as a website that is down.",
+      "options": [
+        "On",
+        "Off"
+      ],
+      "default": "On"
     },
     "model": {
       "type": "string",
