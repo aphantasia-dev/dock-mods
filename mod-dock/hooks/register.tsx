@@ -100,6 +100,8 @@ const EDGE = 'rgba(137,137,137,0.24)'
 const COLUMN = 6.9
 const GAP = 0.8
 const NAME = 26
+const LINE = 0.15 // between the mods for all projects and the buttons that open something, and its room at each side
+const APART = 0.8
 const GUTTER = 1.45 // the 10 pixels the app keeps for a scrollbar at the right of a pane, for its left
 
 // A mod's settings under the headings it gives them, and those without one.
@@ -701,13 +703,15 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
   const rows = await rowsOf($)
   const mods = modsFor(names, name => stateOf(rows, name))
   const { Box, Button, Svg, Text } = tableOf(e) ?? $.ui.resolve(e)
-  const buttons = mods.map(mod => ({
+  const buttonOf = (mod: Mod) => ({
     key: `mod-${mod.name}`,
     name: `${mod.label}: ${wordOf(mod)}${isGlobal(mod.name) ? ', in all projects' : ''}`,
     picture: tile(mod),
     width: pixels,
     press: () => void flip($, mod.name), // the app takes no other press of it until this is through
-  }))
+  })
+  const own = mods.filter(mod => !isGlobal(mod.name)).map(buttonOf)
+  const globals = mods.filter(mod => isGlobal(mod.name)).map(buttonOf)
   const isNew = [SELF, ...names].some(name => idsOf(rows, name).some(id => hasUpdate(news.get(id))))
   const view = await look($)
   const isOpen = view.now?.name === SELF && view.isShown
@@ -729,10 +733,13 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
       </Button>
     </Box>
   )
-  // In the narrowest column an app's font has. More icons than fit scroll sideways, and then the names lie over their end.
+  // In the narrowest column an app's font has. More icons than fit scroll sideways, all in one row, and then the names lie over their end.
   const icons = (mods.length * (pixels + 2 + GAP * COLUMN)) / COLUMN
   const beside = panel ? (pixels + 2 + GAP * COLUMN) / COLUMN : 0
-  const room = e.props.bodyColumns - NAME - beside
+  const room = e.props.bodyColumns - NAME - beside - (globals.length > 0 ? LINE + GAP + 2 * APART : 0)
+  const isFull = icons > room
+  const left = isFull ? [...own, ...globals] : own
+  const right = isFull ? [] : globals
   // Its name, shown while the pointer is on it.
   const named = ({ key, name }: typeof settings, place: { left: number } | { right: number }) => (
     <Box key={`name-${key}`} position="absolute" top={-1} bottom={-1} {...place} alignItems="center" display="none" hover={{ display: 'flex', scope: key }}>
@@ -786,16 +793,18 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
   }
   return (
     <Box flexDirection="row" alignItems="center" columnGap={GAP} height={lineOf(pixels)}>
-      <Box flexDirection="row" alignItems="center" columnGap={GAP} {...(icons > room && { overflowX: 'scroll', width: Math.max(8, e.props.bodyColumns - 8 - beside) })}>
-        {buttons.map(drawn)}
+      <Box flexDirection="row" alignItems="center" columnGap={GAP} {...(isFull && { overflowX: 'scroll', width: Math.max(8, e.props.bodyColumns - 8 - beside) })}>
+        {left.map(drawn)}
       </Box>
       <Box width={0} height={1}>
-        {hasNames && buttons.map(one => named(one, icons > room ? { right: 1 } : { left: 0 }))}
+        {hasNames && left.map(one => named(one, isFull ? { right: 1 } : { left: 0 }))}
       </Box>
       <Box flexGrow={1} />
       <Box width={0} height={1}>
-        {hasNames && [panel, settings].map(one => one && named(one, { right: 0 }))}
+        {hasNames && [...right, panel, settings].map(one => one && named(one, { right: 0 }))}
       </Box>
+      {right.map(drawn)}
+      {right.length > 0 && <Box flexShrink={0} width={LINE} height={0.9} marginX={APART} backgroundColor={EDGE} />}
       {panel && drawn(panel)}
       {drawn(settings)}
     </Box>

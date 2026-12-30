@@ -458,7 +458,7 @@ test('a mod that can rest stays loaded and is back at once, also when it is ther
   await ui.press({ key: 'mod-timer' })
   await ui.press({ key: 'mod-clock' })
   await clock.advance(2000)
-  expect(await mods(ui)).toEqual(['C Clock: off, in all projects', 'T Timer: off'])
+  expect(await mods(ui)).toEqual(['T Timer: off', 'C Clock: off, in all projects'])
   expect([...rests()].sort()).toEqual(['clock', 'timer'])
   await clock.advance(120_000)
   expect(state.plugins).toBe(loaded) // the app had nothing to do
@@ -466,22 +466,22 @@ test('a mod that can rest stays loaded and is back at once, also when it is ther
   await ui.press({ key: 'mod-clock' })
   expect(rests()).toEqual([])
   await clock.advance(2000)
-  expect(await mods(ui)).toEqual(['C Clock: on, in all projects', 'T Timer: on'])
+  expect(await mods(ui)).toEqual(['T Timer: on', 'C Clock: on, in all projects'])
   expect(ran).toEqual(['disable timer@shop --scope local', 'disable clock@shop --scope user', 'enable timer@shop --scope local', 'enable clock@shop --scope user'])
 
   await ui.press({ key: 'mod-timer' })
   reload() // unloaded after all, as in a session started later
   await clock.advance(2000)
   expect(rests()).toEqual([])
-  expect((await mods(ui))[1]).toBe('T Timer: off')
+  expect((await mods(ui))[0]).toBe('T Timer: off')
   ran.length = 0
   await ui.press({ key: 'mod-timer' })
   await clock.advance(10_000)
-  expect((await mods(ui))[1]).toBe('T Timer: turning on')
+  expect((await mods(ui))[0]).toBe('T Timer: turning on')
   expect(ran).toEqual(['uninstall timer@shop --scope local --keep-data', 'install timer@shop --scope local'])
   reload()
   await clock.advance(2000)
-  expect((await mods(ui))[1]).toBe('T Timer: on')
+  expect((await mods(ui))[0]).toBe('T Timer: on')
   await ui.unmount()
 })
 
@@ -518,7 +518,7 @@ test('a mod that has slept for five minutes is unloaded, and it counts from the 
   await clock.advance(4000)
   expect(ran.length).toBe(4)
   expect(rests()).toEqual([])
-  expect((await mods(ui))[1]).toBe('T Timer: off')
+  expect((await mods(ui))[0]).toBe('T Timer: off')
   await ui.unmount()
 })
 
@@ -537,7 +537,7 @@ test('one that is there for all projects is unloaded too, stays installed, and c
   expect(ran.at(-1)).toBe('enable clock@shop --scope user')
   reload()
   await clock.advance(2000)
-  expect(await mods(ui)).toEqual(['C Clock: on, in all projects', 'T Timer: on', 'L Lazy: off'])
+  expect(await mods(ui)).toEqual(['T Timer: on', 'L Lazy: off', 'C Clock: on, in all projects'])
   expect(touched).toEqual([])
   expect(files()).toEqual(before)
   expect(optionsIn(disk)).toEqual(OPTIONS)
@@ -559,17 +559,17 @@ for (const isIn of [true, false])
     store.set('brought:clock@shop', 20_000)
     say(true) // between its install and its disable
     await clock.advance(2000)
-    expect((await mods(ui))[0]).toBe('C Clock: off, in all projects')
+    expect((await mods(ui)).at(-1)).toBe('C Clock: off, in all projects')
     expect(rests()).toEqual(isIn ? ['clock'] : [])
     say(false)
     await clock.advance(20_000)
-    expect((await mods(ui))[0]).toBe('C Clock: off, in all projects')
+    expect((await mods(ui)).at(-1)).toBe('C Clock: off, in all projects')
     say(true) // now for real, and off again before the app has loaded it
     await clock.advance(2000)
-    expect((await mods(ui))[0]).toBe(`C Clock: ${isIn ? 'on' : 'turning on'}, in all projects`)
+    expect((await mods(ui)).at(-1)).toBe(`C Clock: ${isIn ? 'on' : 'turning on'}, in all projects`)
     say(false)
     await clock.advance(2000)
-    expect((await mods(ui))[0]).toBe('C Clock: off, in all projects')
+    expect((await mods(ui)).at(-1)).toBe('C Clock: off, in all projects')
     expect(ran).toEqual([])
     await ui.unmount()
   })
@@ -587,13 +587,13 @@ test('a session that does not have a mod yet gets it when another one wakes it u
   store.set('brought:clock@shop', 0) // by another session just now, so it is on its way
   put(SETTINGS, { enabledPlugins: { 'mod-dock@shop': true, 'clock@shop': true } })
   await clock.advance(20_000)
-  expect((await mods(ui))[0]).toBe('C Clock: turning on, in all projects')
+  expect((await mods(ui)).at(-1)).toBe('C Clock: turning on, in all projects')
   expect(ran).toEqual([])
   await clock.advance(400_000)
   expect(ran).toEqual(['uninstall clock@shop --scope user --keep-data', 'install clock@shop --scope user'])
   reload()
   await clock.advance(2000)
-  expect((await mods(ui))[0]).toBe('C Clock: on, in all projects')
+  expect((await mods(ui)).at(-1)).toBe('C Clock: on, in all projects')
   await ui.unmount()
 })
 
@@ -1031,6 +1031,27 @@ test('after a check the button waits a minute and counts down, for that mod alon
   await ui.unmount()
 })
 
+test('mods for all projects are at the right, a line after them, and in a narrow window all are in one row that scrolls', async ($, on) => {
+  const own = Array.from({ length: 5 }, (_, at) => mod(`m${at}`))
+  const { state } = world(on, [mod('bell'), ...own], { bell: '{ "everywhere": true }' })
+  await $.session.start(START)
+  const row = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns } })
+    const boxes = (await ui.findAll({ type: 'Box' })).map((one: any) => one.props)
+    const seen = { labels: (await buttons(ui)).map((one: any) => one.label), hasLine: boxes.some((one: any) => one.width === 0.15), scrolls: boxes.some((one: any) => one.overflowX === 'scroll') }
+    await ui.unmount()
+    return seen
+  }
+  const labels = [...own.map(({ name }) => `${name[0]!.toUpperCase()}${name.slice(1)}: on`), 'Bell: on, in all projects', 'Settings']
+  const wide = await row(100)
+  expect({ ...wide, labels: wide.labels.map((one: string) => one.replace('Close settings', 'Settings')) }).toEqual({ labels, hasLine: true, scrolls: false })
+  const narrow = await row(40)
+  expect(narrow.labels.slice(0, -1)).toEqual(labels.slice(0, -1))
+  expect([narrow.hasLine, narrow.scrolls]).toEqual([false, true])
+  state.plugins = own
+  expect((await row(100)).hasLine).toBe(false)
+})
+
 test('a mod can be switched for all projects at once, and what single projects said of it goes', async ($, on) => {
   const { ran, reload, clock, put, disk, store, state, flags, rests } = shop(on, { 'clock@shop': [{ scope: 'local', projectPath: 'D:\\Pay' }, { scope: 'local', projectPath: 'D:\\Gone' }] })
   flags.gone = 'D:\\Gone'
@@ -1042,7 +1063,7 @@ test('a mod can be switched for all projects at once, and what single projects s
   const ui = await $.ui.mount(BAND)
   await clock.advance(2000)
   expect(ran).toEqual([])
-  expect(await mods(ui)).toEqual(['C Clock: off, in all projects', 'T Timer: off'])
+  expect(await mods(ui)).toEqual(['T Timer: off', 'C Clock: off, in all projects'])
   const isOnFor = () => JSON.parse(disk.get(SETTINGS)!.text).enabledPlugins['clock@shop']
   await ui.press({ key: 'mod-clock' })
   expect(ran).toEqual(['uninstall clock@shop --scope local --keep-data', 'install clock@shop --scope user'])
@@ -1050,10 +1071,10 @@ test('a mod can be switched for all projects at once, and what single projects s
   expect(JSON.parse(disk.get('D:/Pay/.claude/settings.local.json')!.text).enabledPlugins).toEqual({})
   reload()
   await clock.advance(2000)
-  expect((await mods(ui))[0]).toBe('C Clock: on, in all projects')
+  expect((await mods(ui)).at(-1)).toBe('C Clock: on, in all projects')
   state.root = 'D:\\Pay'
   await clock.advance(2000)
-  expect((await mods(ui))[0]).toBe('C Clock: on, in all projects')
+  expect((await mods(ui)).at(-1)).toBe('C Clock: on, in all projects')
   expect(ran.length).toBe(2)
   ran.length = 0
   await ui.press({ key: 'mod-clock' })
@@ -1062,7 +1083,7 @@ test('a mod can be switched for all projects at once, and what single projects s
   expect(rests()).toEqual(['clock'])
   reload()
   await clock.advance(2000)
-  expect((await mods(ui))[0]).toBe('C Clock: off, in all projects')
+  expect((await mods(ui)).at(-1)).toBe('C Clock: off, in all projects')
   await ui.unmount()
 })
 

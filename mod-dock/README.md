@@ -6,7 +6,7 @@ A slim row above the message box in the Code tab of the Claude desktop app, with
 
 ## What it does
 
-- **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected, except by a mod made to be on or off everywhere, which says so on hover.
+- **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected, except by a mod made to be on or off everywhere: those are at the right, before the line.
 - **Ask in new projects.** The first time you open a project, it asks which mods you want there. You can also let it use your usual mods, or none.
 - **Open the panel again.** If mods share a panel beside the chat, the button next to the gear closes it, and brings back what it showed last.
 - **Settings in one place.** The gear opens a panel with the settings of the toolbar and of each mod, and puts it away again.
@@ -57,7 +57,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 - `label`: the name shown on hover and in the settings.
 - `path`: the outline of the icon, as SVG path data on a 24 × 24 grid.
 - `icon`: a single character, used where there is no `path`.
-- `everywhere`: `true` makes its icon one switch for all projects.
+- `everywhere`: `true` makes its icon one switch for all projects, at the right of the row.
 - `rests`: `true` if the mod does nothing while its name is in the toolbar's `off` value. The toolbar then hides it first and unloads it once it has been off for 5 minutes. Until then it is back at once, while the app loads and unloads mods at most once a minute.
 - `sliders`: settings to draw as a slider, such as `{ "volume": { "step": 5, "unit": "%" } }`. Each has to be a `number` with `min` and `max` in your `userConfig`.
 - `keys`: a list of settings that are keys to press together, such as `["open"]`. Each has to be a `string` in your `userConfig`, and holds text such as `Ctrl+Shift+Space`, `Alt+O` or `F9`: one key, alone or with any of Ctrl, Shift and Alt. Claude tells of no key that is let go, so the first complete keys pressed count. If your mod can hear more, it can say what is held: see `wantsKeys` in [the types](types/index.d.ts).
