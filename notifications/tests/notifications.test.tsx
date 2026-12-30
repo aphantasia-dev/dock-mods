@@ -64,7 +64,7 @@ test('a finished reply is told with the project, the session and its link', asyn
   const { clock, shown } = world(on)
   await start($)
   await work($, clock)
-  expect(shown).toEqual([{ title: 'Project my-game has finished its work', text: 'Double jump', link: 'claude://claude.ai/epitaxy/local_1', position: 'Top right', seconds: 10, transparency: 0, volume: 70 }])
+  expect(shown).toEqual([{ title: 'Project my-game has finished its work', text: 'Double jump', link: 'claude://claude.ai/epitaxy/local_1', chat: 'local_1', position: 'Top right', seconds: 10, transparency: 0, volume: 70 }])
 })
 
 test('one that failed says so, one the person stopped and a helper say nothing', async ($, on) => {
@@ -86,6 +86,39 @@ test('a reply that is followed by the next one at once is not the end', async ($
   await end($, 'b')
   await clock.advance(2000)
   expect(shown.length).toBe(1)
+})
+
+test('what Claude waits for is told too, unless it is over at once', async ($, on) => {
+  const { clock, shown } = world(on)
+  let decision: unknown
+  on('classic.PermissionRequest', () => (decision ? { decision } : {}) as any)
+  on('classic.Elicitation', () => ({}))
+  let answer = (_: unknown) => {}
+  on('tool.call', { tool: 'AskUserQuestion' }, () => new Promise(resolve => { answer = resolve }) as any)
+  const ask = async (tool_name: string) => {
+    await $.classic.PermissionRequest({ tool_name, tool_input: {} } as any)
+    await clock.advance(2000)
+  }
+  await ask('Bash')
+  await ask('ExitPlanMode')
+  await ask('AskUserQuestion') // comes as a call as well
+  await $.classic.Elicitation({ mcp_server_name: 'mail', message: 'Sign in' } as any)
+  await clock.advance(2000)
+  const call = $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+  await clock.advance(2000)
+  answer({ result: {} })
+  await call
+  const all = ['needs your permission', 'has a plan ready for you', 'needs your input', 'has a question for you']
+  expect(shown.map(one => one.title)).toEqual(all.map(says => `Project my-game ${says}`))
+  expect(shown.every(one => one.isWaiting === true && one.chat === 'local_1' && one.text === 'Double jump')).toBe(true)
+  decision = { behavior: 'allow' }
+  await ask('Bash')
+  const quick = $.tool.call({ tool: 'AskUserQuestion', questions: [] } as any)
+  await clock.advance(100)
+  answer({ result: {} })
+  await quick
+  await clock.advance(2000)
+  expect(shown.length).toBe(all.length)
 })
 
 test('a session without a folder goes by its name alone', async ($, on) => {

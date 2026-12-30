@@ -1,7 +1,7 @@
 {
   "name": "notifications",
-  "version": "0.5.4",
-  "description": "A small popup in a corner of the screen when Claude has finished its work in a project while you are in another program",
+  "version": "0.6.0",
+  "description": "A small popup in a corner of the screen when Claude has finished its work in a project or waits for you, while you are in another program",
   "license": "MIT",
   "userConfig": {
     "position": {

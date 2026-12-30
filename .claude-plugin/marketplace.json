@@ -5,6 +5,7 @@
     { "name": "mod-dock", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "mod-dock" } },
     { "name": "project-cards", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-cards" } },
     { "name": "project-notes", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-notes" } },
-    { "name": "notifications", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "notifications" } }
+    { "name": "notifications", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "notifications" } },
+    { "name": "game-overlay", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "game-overlay" } }
   ]
 }

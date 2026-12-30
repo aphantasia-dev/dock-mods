@@ -1089,7 +1089,11 @@ test('a used card has a light from when Claude gets to it until the reply ends',
   await start('t0', 'something else')
   expect(await lights()).toBe(0)
   await end('t0')
-  await typed(`${state.box}, please, and also blue`)
+  await $.prompt.submit({ text: state.box, wait: false, origin: { kind: 'plugin', name: 'other' } } as any)
+  await start('t0b', state.box)
+  expect(await lights()).toBe(0) // written by a mod
+  await end('t0b')
+  await $.prompt.submit({ text: `${state.box}, please, and also blue`, wait: false, origin: { kind: 'plugin', name: 'overlay', asUser: true } } as any)
   await start('t1', state.box)
   expect(await lights()).toBe(1)
   await end('sub', 'agent') // a subagent's reply is not Claude's own

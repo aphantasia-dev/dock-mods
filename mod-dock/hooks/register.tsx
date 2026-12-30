@@ -4,9 +4,12 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Mod } from '../types'
 import { copiesOf, findMods, forget, idOf, installEverywhere, isMod, isSetOn, normalize, setHere, switchEverywhere, switchMod, uninstall } from './mods'
 import type { Found } from './mods'
+import { eventOf, inTurn, none, send, tableOf, take } from './overlay'
+import type { Look } from './overlay'
 import { checkPanel, GEAR, go, look, open, opener, PANEL, SELF, share, startPanel, topRow } from './panel'
 import { forgetSettings, parse, readSettings, saveSetting } from './settings'
 import type { Field, Settings, Value } from './settings'
+import { make as slider } from './slider'
 import { check, hasUpdate, newsOf, updateMod, versionIn } from './updates'
 import type { News } from './updates'
 
@@ -664,9 +667,474 @@ const runMods = async ($: EngineInterface, typed: string): Promise<string> => {
   return `There is no mod or command "${typed}".\n\n${await list()}\n\n${help}`
 }
 
+// From the mod's settings, once it starts.
+let size = SIZES[1]!
+let hasNames = true
+
+const hear = async ($: EngineInterface, e: any, next: any) => {
+  const move = moved.get(e.element)
+  if (!move || typeof e.data !== 'number') return next(e)
+  await move(e.data)
+  return {}
+}
+
+const drawRow = async ($: EngineInterface, e: any, next: any) => {
+  const names = await modsOf($)
+  if (e.surface !== 'desktop' || e.props.hasSurvey || names.length === 0) return next(e)
+  if (!isDrawn) {
+    isDrawn = true
+    void enqueue(() => tick($))
+  }
+  const { pixels } = size
+  await read($, off) // so a switch redraws the row
+  const rows = await rowsOf($)
+  const mods = modsFor(names, name => stateOf(rows, name))
+  const { Box, Button, Svg, Text } = tableOf(e) ?? $.ui.resolve(e)
+  const buttons = mods.map(mod => ({
+    key: `mod-${mod.name}`,
+    name: `${mod.label}: ${wordOf(mod)}${isGlobal(mod.name) ? ', in all projects' : ''}`,
+    picture: tile(mod),
+    width: pixels,
+    press: () => void flip($, mod.name), // the app takes no other press of it until this is through
+  }))
+  const isNew = [SELF, ...names].some(name => idsOf(rows, name).some(id => hasUpdate(news.get(id))))
+  const view = await look($)
+  const isOpen = view.now?.name === SELF && view.isShown
+  const wheel = opener(GEAR, isOpen)
+  const settings = {
+    key: 'settings',
+    name: isNew ? 'Settings: update available' : isOpen ? 'Close settings' : 'Settings',
+    picture: isNew ? withDot(wheel) : wheel,
+    width: pixels,
+    press: (): unknown => toggleSettings($),
+  }
+  const hasPanel = view.now !== undefined && view.isShown
+  const panel = view.tabs.length > 0 && { key: 'panel', name: hasPanel ? 'Close panel' : 'Open panel', picture: opener(PANES, hasPanel), width: pixels, press: (): unknown => togglePanel($) }
+  const drawn = ({ key, name, picture, width, press }: typeof settings) => (
+    // The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button.
+    <Box key={key} flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR} hover={{ backgroundColor: CLEAR, scope: key }}>
+      <Button key={key} plain label={name} onPress={press}>
+        <Svg source={picture} alt="" width={width} height={pixels} />
+      </Button>
+    </Box>
+  )
+  // In the narrowest column an app's font has. More icons than fit scroll sideways, and then the names lie over their end.
+  const icons = (mods.length * (pixels + 2 + GAP * COLUMN)) / COLUMN
+  const beside = panel ? (pixels + 2 + GAP * COLUMN) / COLUMN : 0
+  const room = e.props.bodyColumns - NAME - beside
+  // Its name, shown while the pointer is on it.
+  const named = ({ key, name }: typeof settings, place: { left: number } | { right: number }) => (
+    <Box key={`name-${key}`} position="absolute" top={-1} bottom={-1} {...place} alignItems="center" display="none" hover={{ display: 'flex', scope: key }}>
+      {/* Two dark edges for a shadow. */}
+      <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
+        <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
+          <Text>{name.replaceAll(' ', '\u00a0') /* so it stays on one line */}</Text>
+        </Box>
+      </Box>
+    </Box>
+  )
+  const asked = question?.project === project ? question.picks : undefined
+  if (asked) {
+    const flipped = (name: string) => {
+      asked.set(name, !asked.get(name))
+      $.ui.invalidate('ui.render')
+    }
+    const picks = modsFor([...asked.keys()].filter(name => names.includes(name)), name => ({ isOn: asked.get(name) === true }))
+    return (
+      <Box flexDirection="column" rowGap={0.9} paddingBottom={0.3}>
+        <Box flexDirection="row" alignItems="center" columnGap={GAP}>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+            <Text weight="medium" wrap="truncate-end">New project: {projectName}</Text>
+            <Text dimColor size="footnote">Which mods do you want here? You can change it later with their icons.</Text>
+          </Box>
+          <Box width={0} height={1}>
+            {hasNames && named(settings, { right: 0 })}
+          </Box>
+          {drawn(settings)}
+        </Box>
+        <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={0.7}>
+          {picks.map(mod => (
+            <Box key={`pick-box-${mod.name}`} flexShrink={0} overflow="hidden" padding={0} borderStyle="round" borderColor={EDGE} backgroundColor={FILL}>
+              <Button key={`pick-${mod.name}`} plain label={`${mod.label}: ${wordOf(mod)}`} onPress={() => flipped(mod.name)}>
+                <Box flexDirection="row" alignItems="center" columnGap={1.1} paddingX={0.6} paddingY={0.25}>
+                  <Svg source={tile(mod, false)} alt="" width={22} height={22} />
+                  <Text>{mod.label}</Text>
+                  <Svg source={toggle(mod.isOn)} alt="" width={29} height={16} />
+                </Box>
+              </Button>
+            </Box>
+          ))}
+          {/* At the end of the last line, or on one of their own. */}
+          <Box flexDirection="row" flexGrow={1} flexShrink={0} justifyContent="flex-end" columnGap={1}>
+            <Button key="none" label="None" onPress={() => answer($, new Map([...asked.keys()].map(name => [name, false])), false)} />
+            <Button key="use" variant="primary" label="Use these" onPress={() => answer($, new Map(asked), true)} />
+          </Box>
+        </Box>
+      </Box>
+    )
+  }
+  return (
+    <Box flexDirection="row" alignItems="center" columnGap={GAP} height={lineOf(pixels)}>
+      <Box flexDirection="row" alignItems="center" columnGap={GAP} {...(icons > room && { overflowX: 'scroll', width: Math.max(8, e.props.bodyColumns - 8 - beside) })}>
+        {buttons.map(drawn)}
+      </Box>
+      <Box width={0} height={1}>
+        {hasNames && buttons.map(one => named(one, icons > room ? { right: 1 } : { left: 0 }))}
+      </Box>
+      <Box flexGrow={1} />
+      <Box width={0} height={1}>
+        {hasNames && [panel, settings].map(one => one && named(one, { right: 0 }))}
+      </Box>
+      {panel && drawn(panel)}
+      {drawn(settings)}
+    </Box>
+  )
+}
+
+const drawPane = async ($: EngineInterface, e: any, next: any) => {
+  const view = await look($)
+  if (e.surface !== 'desktop' || view.now?.name !== SELF) return next(e)
+  const { Box, Button, Client, Input, Select, Svg, Text } = tableOf(e) ?? $.ui.resolve(e)
+  const names = [SELF, ...(await modsOf($))]
+  const width = e.props.bodyColumns - GUTTER
+  const at = await read($, page)
+  // The app's light under the pointer is wider than the button, so this cuts it.
+  const cut = (button: any, extra = {}) => (
+    <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR} {...extra}>
+      {button}
+    </Box>
+  )
+
+  // Rows in one box, with a line between them, and what they are above it.
+  const boxed = (title: string | undefined, rows: any[]) =>
+    rows.length > 0 && (
+      <Box key={`group-${title}`} flexDirection="column" rowGap={0.8}>
+        {title && <Text dimColor size="footnote">{title}</Text>}
+        {/* The app puts its own space around a Select where there is no gap at all. */}
+        <Box flexDirection="column" gap={0.01} padding={0} overflow="hidden" borderStyle="round" borderColor={EDGE} backgroundColor={FILL}>
+          {rows.flatMap((row, index) => [index > 0 && <Box key={`line-${index}`} height={0.05} backgroundColor={EDGE} />, row])}
+        </Box>
+      </Box>
+    )
+  const paged = (head: any, content: any) => (
+    <Box flexDirection="column" rowGap={1} paddingTop={view.tabs.length > 0 ? 0.8 : 0 /* the tabs stay where they are in the other mods */} paddingLeft={GUTTER}>
+      {view.tabs.length > 0 && topRow($, e, view, width)}
+      <Box flexDirection="column" rowGap={2}>
+        {head}
+        {content}
+      </Box>
+    </Box>
+  )
+
+  if (at === null || !names.includes(at)) {
+    const loaded = await rowsOf($)
+    const rows = await Promise.all(
+      modsFor(names, () => ({ isOn: true })).map(async mod => {
+        const { fields } = await settingsOf($, mod.name)
+        return cut(
+          <Button key={`open-${mod.name}`} plain label={`${mod.label} settings`} onPress={() => goTo($, mod.name)}>
+            {/* Wider than there is room, and cut, so the light under the pointer reaches the edge. */}
+            <Box flexDirection="row" alignItems="center" columnGap={1.6} width={width + 3} paddingX={1.4} paddingY={0.8}>
+              <Svg source={tile(mod, false)} alt="" width={26} height={26} />
+              <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+                <Text>{mod.label}</Text>
+                <Text dimColor size="footnote" wrap="truncate-end">
+                  {contents(mod.name, fields) || 'No settings'}
+                </Text>
+              </Box>
+              {idsOf(loaded, mod.name).some(id => hasUpdate(news.get(id))) && (
+                <Box flexShrink={0} height={1} paddingX={1} paddingY={0} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor="rgba(91,156,240,0.18)">
+                  <Text size="footnote" color={BLUE}>Update</Text>
+                </Box>
+              )}
+              <Svg source={lines(NEXT)} alt="" width={16} height={16} />
+            </Box>
+          </Button>,
+        )
+      }),
+    )
+    return paged(
+      <Text size="heading" weight="medium">Settings</Text>,
+      [
+        boxed(undefined, rows.slice(0, 1)),
+        boxed('Mods', rows.slice(1)),
+        boxed(
+          'Uninstalled',
+          removed.map(one => (
+            <Box key={`gone-${one.mod.name}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={0.8}>
+              <Box flexDirection="row" alignItems="center" columnGap={1.6}>
+                <Svg source={tile({ ...one.mod, isOn: false }, false)} alt="" width={26} height={26} />
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text>{one.mod.label}</Text>
+                </Box>
+                <Button key={`back-${one.mod.name}`} label="Install again" onPress={() => bringBack($, one)} />
+              </Box>
+              {note?.of === `back-${one.mod.name}` && <Text size="footnote" color="error">{note.text}</Text>}
+            </Box>
+          )),
+        ),
+      ],
+    )
+  }
+
+  const settings = await settingsOf($, at)
+  const all = await rowsOf($)
+  const { fields, hidden, values } = settings
+  const { groups, loose } = grouped(at, fields)
+  const isSlider = (key: string, { type, min, max }: Field) => type === 'number' && min !== undefined && max !== undefined && cards.get(at)?.sliders?.[key] !== undefined
+  const control = (key: string, field: Field) => {
+    const title = field.title ?? key
+    const value = values[key]
+    if (field.type === 'boolean') {
+      return cut(
+        <Button key={key} plain label={`${title}: ${value === true ? 'on' : 'off'}`} onPress={() => set($, settings, key, value !== true)}>
+          <Svg source={toggle(value === true)} alt="" width={36} height={20} />
+        </Button>,
+      )
+    }
+    if (isSlider(key, field)) {
+      const { min, max } = field as { min: number; max: number }
+      const { step = 1, unit = '' } = cards.get(at)!.sliders![key]!
+      moved.set(`slider-${key}`, to => set($, settings, key, to))
+      return (
+        <Box flexShrink={0}>
+          <Client key={`slider-${key}`} module="./slider.tsx" width={24} height={1.2} props={{ value: Number(value ?? min), min, max, step, unit }} />
+        </Box>
+      )
+    }
+    return (
+      <Box flexShrink={0}>
+        <Select key={title} options={field.options!.map(value => ({ value }))} value={String(value)} onSelect={picked => set($, settings, key, picked)} />
+      </Box>
+    )
+  }
+  const row = ([key, field]: [string, Field]) => {
+    const title = field.title ?? key
+    const isTyped = field.type !== 'boolean' && !field.options?.length && !isSlider(key, field)
+    const said = note?.of === key && note
+    return (
+      <Box key={`row-${key}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
+        <Box flexDirection="row" alignItems="center" columnGap={1.6}>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+            <Text>{title}</Text>
+            {field.description && (
+              <Text dimColor size="footnote">
+                {field.description}
+              </Text>
+            )}
+          </Box>
+          {!isTyped && control(key, field)}
+        </Box>
+        {isTyped && (
+          <Input
+            key={title}
+            value={String(values[key] ?? '')}
+            placeholder="Empty"
+            submitLabel="Save"
+            onInput={() => {
+              if (note?.of !== key) return
+              note = undefined
+              $.ui.invalidate('ui.render')
+            }}
+            onSubmit={typed => setTyped($, settings, key, field, typed)}
+          />
+        )}
+        {said && (
+          <Text size="footnote" {...(said.isError ? { color: 'error' as const } : { dimColor: true })}>
+            {said.text}
+          </Text>
+        )}
+      </Box>
+    )
+  }
+  // The mods a new project starts with.
+  const starts = modsFor(names.slice(1).filter(name => partsOf(all, name).length > 0 && !isGlobal(name)), name => ({ isOn: isUsual(name) }))
+  const usualRows = starts.map(mod => (
+    <Box key={`usual-row-${mod.name}`} flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={0.8}>
+      <Svg source={tile(mod, false)} alt="" width={26} height={26} />
+      <Box flexGrow={1} flexShrink={1}>
+        <Text>{mod.label}</Text>
+      </Box>
+      {cut(
+        <Button key={`usual-${mod.name}`} plain label={`${mod.label}: ${wordOf(mod)}`} onPress={() => setUsual($, starts.filter(one => (one.name === mod.name ? !one.isOn : one.isOn)).map(one => one.name))}>
+          <Svg source={toggle(mod.isOn)} alt="" width={36} height={20} />
+        </Button>,
+      )}
+    </Box>
+  ))
+
+  // Its version, and whether there is a newer one.
+  const ids = idsOf(all, at)
+  const newer = ids.find(id => hasUpdate(news.get(id)))
+  const known = news.get(newer ?? ids.find(id => news.get(id)?.problem) ?? ids[0] ?? '')
+  const version = known ? known.version : ids.length === 0 && all.some(one => one.name === at) ? await versionIn($, folders.get(at) ?? '') : undefined
+  const now = await $.clock.now()
+  const versionRow = () => {
+    const isChecking = ids.some(id => checking.has(id))
+    const said = note?.of === `update-${at}` && note
+    const since = now - Math.max(...ids.map(id => news.get(id)?.at ?? -PAUSE_MS))
+    const left = since >= 0 && since < PAUSE_MS ? Math.ceil((PAUSE_MS - since) / 1000) : 0
+    const again = (label: string) => {
+      if (!isChecking && left === 0) return <Button key="check" label={label} onPress={() => lookUp($, ids, PAUSE_MS)} />
+      if (left > 0 && !isCounting) {
+        isCounting = true
+        void $.clock.sleep(1000).then(() => {
+          isCounting = false
+          $.ui.invalidate('ui.render')
+        }, () => undefined) // the mod is being unloaded
+      }
+      // A button cannot be switched off, so this looks like one.
+      return (
+        <Box key="waits" borderStyle="single" borderColor={CLEAR} backgroundColor={FILL} paddingX={1.4} paddingY={0.275}>
+          <Text dimColor>{isChecking ? 'Checking\u2026' : `Again in ${left} s`}</Text>
+        </Box>
+      )
+    }
+    const hours = Math.floor((now - (known?.at ?? now)) / 3_600_000)
+    const when = hours < 1 ? 'just now' : hours === 1 ? '1 hour ago' : hours < 24 ? `${hours} hours ago` : 'more than a day ago'
+    const [title, text, button] = !known || known.isFolder
+      ? ['Your own version', `Version ${version ?? 'unknown'}, read from a folder on this computer`, undefined]
+      : updating.has(at)
+        ? ['Updating\u2026', 'In all your projects', undefined]
+        : newer
+          ? ['Update available', `Version ${known.newest}, you have ${version}`, <Button key="update" variant="primary" label="Update" onPress={() => upgrade($, at)} />]
+          : known.problem
+            ? ['Could not check for updates', known.problem, again('Try again')]
+            : known.newest
+              ? ['Up to date', `Version ${version}, checked ${when}`, again('Check again')]
+              : [`Version ${version}`, 'Not checked for updates yet', again('Check now')]
+    return (
+      <Box key="version" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
+        <Box flexDirection="row" alignItems="center" columnGap={1.6}>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+            <Text>{title}</Text>
+            <Text dimColor size="footnote">{text}</Text>
+          </Box>
+          {button && <Box flexShrink={0}>{button}</Box>}
+        </Box>
+        {said && <Text size="footnote" color="error">{said.text}</Text>}
+      </Box>
+    )
+  }
+
+  const { test } = cards.get(at) ?? {}
+  const isRunning = stateOf(all, at).isOn && !stateOf(all, at).isBusy
+  const testRow = (text: string) => (
+    <Box key="test-row" flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={1}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+        <Text>Try it out</Text>
+        <Text dimColor size="footnote">{isRunning ? text : 'Turn it on with its icon first.'}</Text>
+      </Box>
+      {isRunning && (
+        <Box flexShrink={0}>
+          <Button key="test" label="Test" onPress={() => tryOut($, settings)} />
+        </Box>
+      )}
+    </Box>
+  )
+
+  // Taking it out of all projects, at the end of its page. One this session has from a folder is not Claude's to take out.
+  const [self] = modsFor([at], () => ({ isOn: true }))
+  const isReal = at === SELF ? ownId.includes('@') : partsOf(all, at).length > 0
+  const asks = leaving?.name === at ? leaving : undefined
+  const leaves = async () => {
+    if (!isReal) return false
+    const copies = await copiesOf($, settings.id).catch(() => [])
+    if (copies.some(({ scope }) => scope !== 'user' && scope !== 'local'))
+      return (
+        <Text dimColor size="footnote">
+          This mod was set up by a project or your organization, so it cannot be uninstalled here.
+        </Text>
+      )
+    if (!asks)
+      return (
+        <Box flexDirection="row">
+          <Button
+            key="uninstall"
+            label="Uninstall"
+            onPress={() => {
+              leaving = { name: at, isAll: false }
+              $.ui.invalidate('ui.render')
+            }}
+          />
+        </Box>
+      )
+    if (asks.isGone) return <Text dimColor>The toolbar is uninstalled and goes away in a few seconds.</Text>
+    return boxed(undefined, [
+      <Box key="leave" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
+        <Text weight="medium">Uninstall {self!.label}?</Text>
+        <Text dimColor size="footnote">
+          {at === SELF
+            ? `The icons and this settings window go away in all your projects. Your other mods stay as they are. To get it back, ask Claude to install ${ownId}.`
+            : `It is removed from all your projects${asks.isAll ? '' : ', and what it saved stays'}. You can install it again from the settings.`}
+        </Text>
+      </Box>,
+      <Box key="leave-all" flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={1}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+          <Text>Also delete everything it saved</Text>
+          <Text dimColor size="footnote">
+            In all your projects, with its settings. This can't be undone.
+          </Text>
+        </Box>
+        {cut(
+          <Button
+            key="all"
+            plain
+            label={`Also delete everything it saved: ${asks.isAll ? 'on' : 'off'}`}
+            onPress={() => {
+              if (asks.isBusy) return
+              asks.isAll = !asks.isAll
+              $.ui.invalidate('ui.render')
+            }}
+          >
+            <Svg source={toggle(asks.isAll)} alt="" width={36} height={20} />
+          </Button>,
+        )}
+      </Box>,
+      <Box key="leave-now" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
+        <Box flexDirection="row" justifyContent="flex-end" columnGap={1}>
+          {!asks.isBusy && <Button key="cancel" label="Cancel" onPress={() => goTo($, at)} />}
+          <Button key="leave" variant="primary" label={asks.isBusy ? 'Uninstalling\u2026' : asks.isAll ? 'Uninstall and delete' : 'Uninstall'} onPress={() => leave($, self!)} />
+        </Box>
+        {asks.problem && <Text size="footnote" color="error">{asks.problem}</Text>}
+      </Box>,
+    ])
+  }
+  return paged(
+    <Box flexDirection="row" alignItems="center" columnGap={0.8} marginLeft={-0.6}>
+      {cut(
+        <Button key="back" plain label="Back to all settings" onPress={() => goTo($, null)}>
+          <Svg source={lines(BACK)} alt="" width={20} height={20} />
+        </Button>,
+      )}
+      <Text size="heading" weight="medium">{labelOf(at)}</Text>
+    </Box>,
+    [
+      (known || version) && boxed(undefined, [versionRow()]),
+      test && boxed(undefined, [testRow(test)]),
+      fields.length + hidden.length === 0 && <Text dimColor>This mod has no settings.</Text>,
+      boxed(undefined, loose.map(row)),
+      ...groups.map(group => boxed(group.title, group.fields.map(row))),
+      hidden.length > 0 && (
+        <Text dimColor size="footnote">
+          Not shown here: {hidden.join(', ')}
+        </Text>
+      ),
+      at === SELF && boxed('Your usual mods in a new project', usualRows),
+      await leaves(),
+    ],
+  )
+}
+
+// Once more for the game overlay: see overlay.ts.
+const drawOver = async ($: EngineInterface, look: Look) => {
+  for (const said of take($, look)) void hear($, said, none).catch(() => undefined)
+  if (look.isOpen) await send($, look, { Pane: await drawPane($, eventOf('Pane', look, { 'slider.tsx': slider }), none), AbovePrompt: await drawRow($, eventOf('AbovePrompt', look), none) })
+}
+
 export const register: Register = (on, options) => {
-  const size = SIZES.find(one => one.label === options.iconSize) ?? SIZES[1]!
-  const hasNames = options.names !== false
+  size = SIZES.find(one => one.label === options.iconSize) ?? SIZES[1]!
+  hasNames = options.names !== false
   newProjects = String(options.newProjects ?? 'Ask me')
 
   on('session.start', async ($, e, next) => {
@@ -693,12 +1161,7 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('ui.message', async ($, e, next) => {
-    const move = moved.get(e.element)
-    if (!move || typeof e.data !== 'number') return next(e)
-    await move(e.data)
-    return {}
-  })
+  on('ui.message', hear)
 
   // The same without the row, which the app hides while it asks something.
   on('command.run', { command: 'mods' }, async ($, e) => {
@@ -720,454 +1183,15 @@ export const register: Register = (on, options) => {
     return next({ ...e, props: { ...e.props, plugins: e.props.plugins.filter(name => !hidden.includes(ownerOf(name))) } })
   })
 
-  on('ui.render', { component: 'AbovePrompt', plugin: SELF }, async ($, e, next) => {
-    const names = await modsOf($)
-    if (e.surface !== 'desktop' || e.props.hasSurvey || names.length === 0) return next(e)
-    if (!isDrawn) {
-      isDrawn = true
-      void enqueue(() => tick($))
-    }
-    const { pixels } = size
-    await read($, off) // so a switch redraws the row
-    const rows = await rowsOf($)
-    const mods = modsFor(names, name => stateOf(rows, name))
-    const { Box, Button, Svg, Text } = $.ui.resolve(e)
-    const buttons = mods.map(mod => ({
-      key: `mod-${mod.name}`,
-      name: `${mod.label}: ${wordOf(mod)}${isGlobal(mod.name) ? ', in all projects' : ''}`,
-      picture: tile(mod),
-      width: pixels,
-      press: () => void flip($, mod.name), // the app takes no other press of it until this is through
-    }))
-    const isNew = [SELF, ...names].some(name => idsOf(rows, name).some(id => hasUpdate(news.get(id))))
-    const view = await look($)
-    const isOpen = view.now?.name === SELF && view.isShown
-    const wheel = opener(GEAR, isOpen)
-    const settings = {
-      key: 'settings',
-      name: isNew ? 'Settings: update available' : isOpen ? 'Close settings' : 'Settings',
-      picture: isNew ? withDot(wheel) : wheel,
-      width: pixels,
-      press: (): unknown => toggleSettings($),
-    }
-    const hasPanel = view.now !== undefined && view.isShown
-    const panel = view.tabs.length > 0 && { key: 'panel', name: hasPanel ? 'Close panel' : 'Open panel', picture: opener(PANES, hasPanel), width: pixels, press: (): unknown => togglePanel($) }
-    const drawn = ({ key, name, picture, width, press }: typeof settings) => (
-      // The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button.
-      <Box key={key} flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR} hover={{ backgroundColor: CLEAR, scope: key }}>
-        <Button key={key} plain label={name} onPress={press}>
-          <Svg source={picture} alt="" width={width} height={pixels} />
-        </Button>
-      </Box>
-    )
-    // In the narrowest column an app's font has. More icons than fit scroll sideways, and then the names lie over their end.
-    const icons = (mods.length * (pixels + 2 + GAP * COLUMN)) / COLUMN
-    const beside = panel ? (pixels + 2 + GAP * COLUMN) / COLUMN : 0
-    const room = e.props.bodyColumns - NAME - beside
-    // Its name, shown while the pointer is on it.
-    const named = ({ key, name }: typeof settings, place: { left: number } | { right: number }) => (
-      <Box key={`name-${key}`} position="absolute" top={-1} bottom={-1} {...place} alignItems="center" display="none" hover={{ display: 'flex', scope: key }}>
-        {/* Two dark edges for a shadow. */}
-        <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
-          <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
-            <Text>{name.replaceAll(' ', '\u00a0') /* so it stays on one line */}</Text>
-          </Box>
-        </Box>
-      </Box>
-    )
-    const asked = question?.project === project ? question.picks : undefined
-    if (asked) {
-      const flipped = (name: string) => {
-        asked.set(name, !asked.get(name))
-        $.ui.invalidate('ui.render')
-      }
-      const picks = modsFor([...asked.keys()].filter(name => names.includes(name)), name => ({ isOn: asked.get(name) === true }))
-      return (
-        <Box flexDirection="column" rowGap={0.9} paddingBottom={0.3}>
-          <Box flexDirection="row" alignItems="center" columnGap={GAP}>
-            <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-              <Text weight="medium" wrap="truncate-end">New project: {projectName}</Text>
-              <Text dimColor size="footnote">Which mods do you want here? You can change it later with their icons.</Text>
-            </Box>
-            <Box width={0} height={1}>
-              {hasNames && named(settings, { right: 0 })}
-            </Box>
-            {drawn(settings)}
-          </Box>
-          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={0.7}>
-            {picks.map(mod => (
-              <Box key={`pick-box-${mod.name}`} flexShrink={0} overflow="hidden" padding={0} borderStyle="round" borderColor={EDGE} backgroundColor={FILL}>
-                <Button key={`pick-${mod.name}`} plain label={`${mod.label}: ${wordOf(mod)}`} onPress={() => flipped(mod.name)}>
-                  <Box flexDirection="row" alignItems="center" columnGap={1.1} paddingX={0.6} paddingY={0.25}>
-                    <Svg source={tile(mod, false)} alt="" width={22} height={22} />
-                    <Text>{mod.label}</Text>
-                    <Svg source={toggle(mod.isOn)} alt="" width={29} height={16} />
-                  </Box>
-                </Button>
-              </Box>
-            ))}
-            {/* At the end of the last line, or on one of their own. */}
-            <Box flexDirection="row" flexGrow={1} flexShrink={0} justifyContent="flex-end" columnGap={1}>
-              <Button key="none" label="None" onPress={() => answer($, new Map([...asked.keys()].map(name => [name, false])), false)} />
-              <Button key="use" variant="primary" label="Use these" onPress={() => answer($, new Map(asked), true)} />
-            </Box>
-          </Box>
-        </Box>
-      )
-    }
-    return (
-      <Box flexDirection="row" alignItems="center" columnGap={GAP} height={lineOf(pixels)}>
-        <Box flexDirection="row" alignItems="center" columnGap={GAP} {...(icons > room && { overflowX: 'scroll', width: Math.max(8, e.props.bodyColumns - 8 - beside) })}>
-          {buttons.map(drawn)}
-        </Box>
-        <Box width={0} height={1}>
-          {hasNames && buttons.map(one => named(one, icons > room ? { right: 1 } : { left: 0 }))}
-        </Box>
-        <Box flexGrow={1} />
-        <Box width={0} height={1}>
-          {hasNames && [panel, settings].map(one => one && named(one, { right: 0 }))}
-        </Box>
-        {panel && drawn(panel)}
-        {drawn(settings)}
-      </Box>
-    )
-  })
+  on('ui.render', { component: 'AbovePrompt', plugin: SELF }, drawRow)
 
   share(on)
+  on('state.set', { plugin: 'game-overlay', key: 'look' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    $.clock.after(0, () => inTurn(e.value, () => drawOver($, e.value)))
+    return set
+  })
 
   // The settings: a list of the mods, and one page for each.
-  on('ui.render', { component: 'Pane', requestId: PANEL, plugin: '*' } as { component: 'Pane' }, async ($, e, next) => {
-    const view = await look($)
-    if (e.surface !== 'desktop' || view.now?.name !== SELF) return next(e)
-    const { Box, Button, Client, Input, Select, Svg, Text } = $.ui.resolve(e)
-    const names = [SELF, ...(await modsOf($))]
-    const width = e.props.bodyColumns - GUTTER
-    const at = await read($, page)
-    // The app's light under the pointer is wider than the button, so this cuts it.
-    const cut = (button: any, extra = {}) => (
-      <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR} {...extra}>
-        {button}
-      </Box>
-    )
-
-    // Rows in one box, with a line between them, and what they are above it.
-    const boxed = (title: string | undefined, rows: any[]) =>
-      rows.length > 0 && (
-        <Box key={`group-${title}`} flexDirection="column" rowGap={0.8}>
-          {title && <Text dimColor size="footnote">{title}</Text>}
-          {/* The app puts its own space around a Select where there is no gap at all. */}
-          <Box flexDirection="column" gap={0.01} padding={0} overflow="hidden" borderStyle="round" borderColor={EDGE} backgroundColor={FILL}>
-            {rows.flatMap((row, index) => [index > 0 && <Box key={`line-${index}`} height={0.05} backgroundColor={EDGE} />, row])}
-          </Box>
-        </Box>
-      )
-    const paged = (head: any, content: any) => (
-      <Box flexDirection="column" rowGap={1} paddingTop={view.tabs.length > 0 ? 0.8 : 0 /* the tabs stay where they are in the other mods */} paddingLeft={GUTTER}>
-        {view.tabs.length > 0 && topRow($, e, view, width)}
-        <Box flexDirection="column" rowGap={2}>
-          {head}
-          {content}
-        </Box>
-      </Box>
-    )
-
-    if (at === null || !names.includes(at)) {
-      const loaded = await rowsOf($)
-      const rows = await Promise.all(
-        modsFor(names, () => ({ isOn: true })).map(async mod => {
-          const { fields } = await settingsOf($, mod.name)
-          return cut(
-            <Button key={`open-${mod.name}`} plain label={`${mod.label} settings`} onPress={() => goTo($, mod.name)}>
-              {/* Wider than there is room, and cut, so the light under the pointer reaches the edge. */}
-              <Box flexDirection="row" alignItems="center" columnGap={1.6} width={width + 3} paddingX={1.4} paddingY={0.8}>
-                <Svg source={tile(mod, false)} alt="" width={26} height={26} />
-                <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-                  <Text>{mod.label}</Text>
-                  <Text dimColor size="footnote" wrap="truncate-end">
-                    {contents(mod.name, fields) || 'No settings'}
-                  </Text>
-                </Box>
-                {idsOf(loaded, mod.name).some(id => hasUpdate(news.get(id))) && (
-                  <Box flexShrink={0} height={1} paddingX={1} paddingY={0} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor="rgba(91,156,240,0.18)">
-                    <Text size="footnote" color={BLUE}>Update</Text>
-                  </Box>
-                )}
-                <Svg source={lines(NEXT)} alt="" width={16} height={16} />
-              </Box>
-            </Button>,
-          )
-        }),
-      )
-      return paged(
-        <Text size="heading" weight="medium">Settings</Text>,
-        [
-          boxed(undefined, rows.slice(0, 1)),
-          boxed('Mods', rows.slice(1)),
-          boxed(
-            'Uninstalled',
-            removed.map(one => (
-              <Box key={`gone-${one.mod.name}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={0.8}>
-                <Box flexDirection="row" alignItems="center" columnGap={1.6}>
-                  <Svg source={tile({ ...one.mod, isOn: false }, false)} alt="" width={26} height={26} />
-                  <Box flexGrow={1} flexShrink={1}>
-                    <Text>{one.mod.label}</Text>
-                  </Box>
-                  <Button key={`back-${one.mod.name}`} label="Install again" onPress={() => bringBack($, one)} />
-                </Box>
-                {note?.of === `back-${one.mod.name}` && <Text size="footnote" color="error">{note.text}</Text>}
-              </Box>
-            )),
-          ),
-        ],
-      )
-    }
-
-    const settings = await settingsOf($, at)
-    const all = await rowsOf($)
-    const { fields, hidden, values } = settings
-    const { groups, loose } = grouped(at, fields)
-    const isSlider = (key: string, { type, min, max }: Field) => type === 'number' && min !== undefined && max !== undefined && cards.get(at)?.sliders?.[key] !== undefined
-    const control = (key: string, field: Field) => {
-      const title = field.title ?? key
-      const value = values[key]
-      if (field.type === 'boolean') {
-        return cut(
-          <Button key={key} plain label={`${title}: ${value === true ? 'on' : 'off'}`} onPress={() => set($, settings, key, value !== true)}>
-            <Svg source={toggle(value === true)} alt="" width={36} height={20} />
-          </Button>,
-        )
-      }
-      if (isSlider(key, field)) {
-        const { min, max } = field as { min: number; max: number }
-        const { step = 1, unit = '' } = cards.get(at)!.sliders![key]!
-        moved.set(`slider-${key}`, to => set($, settings, key, to))
-        return (
-          <Box flexShrink={0}>
-            <Client key={`slider-${key}`} module="./slider.tsx" width={24} height={1.2} props={{ value: Number(value ?? min), min, max, step, unit }} />
-          </Box>
-        )
-      }
-      return (
-        <Box flexShrink={0}>
-          <Select key={title} options={field.options!.map(value => ({ value }))} value={String(value)} onSelect={picked => set($, settings, key, picked)} />
-        </Box>
-      )
-    }
-    const row = ([key, field]: [string, Field]) => {
-      const title = field.title ?? key
-      const isTyped = field.type !== 'boolean' && !field.options?.length && !isSlider(key, field)
-      const said = note?.of === key && note
-      return (
-        <Box key={`row-${key}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
-          <Box flexDirection="row" alignItems="center" columnGap={1.6}>
-            <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-              <Text>{title}</Text>
-              {field.description && (
-                <Text dimColor size="footnote">
-                  {field.description}
-                </Text>
-              )}
-            </Box>
-            {!isTyped && control(key, field)}
-          </Box>
-          {isTyped && (
-            <Input
-              key={title}
-              value={String(values[key] ?? '')}
-              placeholder="Empty"
-              submitLabel="Save"
-              onInput={() => {
-                if (note?.of !== key) return
-                note = undefined
-                $.ui.invalidate('ui.render')
-              }}
-              onSubmit={typed => setTyped($, settings, key, field, typed)}
-            />
-          )}
-          {said && (
-            <Text size="footnote" {...(said.isError ? { color: 'error' as const } : { dimColor: true })}>
-              {said.text}
-            </Text>
-          )}
-        </Box>
-      )
-    }
-    // The mods a new project starts with.
-    const starts = modsFor(names.slice(1).filter(name => partsOf(all, name).length > 0 && !isGlobal(name)), name => ({ isOn: isUsual(name) }))
-    const usualRows = starts.map(mod => (
-      <Box key={`usual-row-${mod.name}`} flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={0.8}>
-        <Svg source={tile(mod, false)} alt="" width={26} height={26} />
-        <Box flexGrow={1} flexShrink={1}>
-          <Text>{mod.label}</Text>
-        </Box>
-        {cut(
-          <Button key={`usual-${mod.name}`} plain label={`${mod.label}: ${wordOf(mod)}`} onPress={() => setUsual($, starts.filter(one => (one.name === mod.name ? !one.isOn : one.isOn)).map(one => one.name))}>
-            <Svg source={toggle(mod.isOn)} alt="" width={36} height={20} />
-          </Button>,
-        )}
-      </Box>
-    ))
-
-    // Its version, and whether there is a newer one.
-    const ids = idsOf(all, at)
-    const newer = ids.find(id => hasUpdate(news.get(id)))
-    const known = news.get(newer ?? ids.find(id => news.get(id)?.problem) ?? ids[0] ?? '')
-    const version = known ? known.version : ids.length === 0 && all.some(one => one.name === at) ? await versionIn($, folders.get(at) ?? '') : undefined
-    const now = await $.clock.now()
-    const versionRow = () => {
-      const isChecking = ids.some(id => checking.has(id))
-      const said = note?.of === `update-${at}` && note
-      const since = now - Math.max(...ids.map(id => news.get(id)?.at ?? -PAUSE_MS))
-      const left = since >= 0 && since < PAUSE_MS ? Math.ceil((PAUSE_MS - since) / 1000) : 0
-      const again = (label: string) => {
-        if (!isChecking && left === 0) return <Button key="check" label={label} onPress={() => lookUp($, ids, PAUSE_MS)} />
-        if (left > 0 && !isCounting) {
-          isCounting = true
-          void $.clock.sleep(1000).then(() => {
-            isCounting = false
-            $.ui.invalidate('ui.render')
-          }, () => undefined) // the mod is being unloaded
-        }
-        // A button cannot be switched off, so this looks like one.
-        return (
-          <Box key="waits" borderStyle="single" borderColor={CLEAR} backgroundColor={FILL} paddingX={1.4} paddingY={0.275}>
-            <Text dimColor>{isChecking ? 'Checking\u2026' : `Again in ${left} s`}</Text>
-          </Box>
-        )
-      }
-      const hours = Math.floor((now - (known?.at ?? now)) / 3_600_000)
-      const when = hours < 1 ? 'just now' : hours === 1 ? '1 hour ago' : hours < 24 ? `${hours} hours ago` : 'more than a day ago'
-      const [title, text, button] = !known || known.isFolder
-        ? ['Your own version', `Version ${version ?? 'unknown'}, read from a folder on this computer`, undefined]
-        : updating.has(at)
-          ? ['Updating\u2026', 'In all your projects', undefined]
-          : newer
-            ? ['Update available', `Version ${known.newest}, you have ${version}`, <Button key="update" variant="primary" label="Update" onPress={() => upgrade($, at)} />]
-            : known.problem
-              ? ['Could not check for updates', known.problem, again('Try again')]
-              : known.newest
-                ? ['Up to date', `Version ${version}, checked ${when}`, again('Check again')]
-                : [`Version ${version}`, 'Not checked for updates yet', again('Check now')]
-      return (
-        <Box key="version" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
-          <Box flexDirection="row" alignItems="center" columnGap={1.6}>
-            <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-              <Text>{title}</Text>
-              <Text dimColor size="footnote">{text}</Text>
-            </Box>
-            {button && <Box flexShrink={0}>{button}</Box>}
-          </Box>
-          {said && <Text size="footnote" color="error">{said.text}</Text>}
-        </Box>
-      )
-    }
-
-    const { test } = cards.get(at) ?? {}
-    const isRunning = stateOf(all, at).isOn && !stateOf(all, at).isBusy
-    const testRow = (text: string) => (
-      <Box key="test-row" flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={1}>
-        <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-          <Text>Try it out</Text>
-          <Text dimColor size="footnote">{isRunning ? text : 'Turn it on with its icon first.'}</Text>
-        </Box>
-        {isRunning && (
-          <Box flexShrink={0}>
-            <Button key="test" label="Test" onPress={() => tryOut($, settings)} />
-          </Box>
-        )}
-      </Box>
-    )
-
-    // Taking it out of all projects, at the end of its page. One this session has from a folder is not Claude's to take out.
-    const [self] = modsFor([at], () => ({ isOn: true }))
-    const isReal = at === SELF ? ownId.includes('@') : partsOf(all, at).length > 0
-    const asks = leaving?.name === at ? leaving : undefined
-    const leaves = async () => {
-      if (!isReal) return false
-      const copies = await copiesOf($, settings.id).catch(() => [])
-      if (copies.some(({ scope }) => scope !== 'user' && scope !== 'local'))
-        return (
-          <Text dimColor size="footnote">
-            This mod was set up by a project or your organization, so it cannot be uninstalled here.
-          </Text>
-        )
-      if (!asks)
-        return (
-          <Box flexDirection="row">
-            <Button
-              key="uninstall"
-              label="Uninstall"
-              onPress={() => {
-                leaving = { name: at, isAll: false }
-                $.ui.invalidate('ui.render')
-              }}
-            />
-          </Box>
-        )
-      if (asks.isGone) return <Text dimColor>The toolbar is uninstalled and goes away in a few seconds.</Text>
-      return boxed(undefined, [
-        <Box key="leave" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
-          <Text weight="medium">Uninstall {self!.label}?</Text>
-          <Text dimColor size="footnote">
-            {at === SELF
-              ? `The icons and this settings window go away in all your projects. Your other mods stay as they are. To get it back, ask Claude to install ${ownId}.`
-              : `It is removed from all your projects${asks.isAll ? '' : ', and what it saved stays'}. You can install it again from the settings.`}
-          </Text>
-        </Box>,
-        <Box key="leave-all" flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={1}>
-          <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-            <Text>Also delete everything it saved</Text>
-            <Text dimColor size="footnote">
-              In all your projects, with its settings. This can't be undone.
-            </Text>
-          </Box>
-          {cut(
-            <Button
-              key="all"
-              plain
-              label={`Also delete everything it saved: ${asks.isAll ? 'on' : 'off'}`}
-              onPress={() => {
-                if (asks.isBusy) return
-                asks.isAll = !asks.isAll
-                $.ui.invalidate('ui.render')
-              }}
-            >
-              <Svg source={toggle(asks.isAll)} alt="" width={36} height={20} />
-            </Button>,
-          )}
-        </Box>,
-        <Box key="leave-now" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
-          <Box flexDirection="row" justifyContent="flex-end" columnGap={1}>
-            {!asks.isBusy && <Button key="cancel" label="Cancel" onPress={() => goTo($, at)} />}
-            <Button key="leave" variant="primary" label={asks.isBusy ? 'Uninstalling\u2026' : asks.isAll ? 'Uninstall and delete' : 'Uninstall'} onPress={() => leave($, self!)} />
-          </Box>
-          {asks.problem && <Text size="footnote" color="error">{asks.problem}</Text>}
-        </Box>,
-      ])
-    }
-    return paged(
-      <Box flexDirection="row" alignItems="center" columnGap={0.8} marginLeft={-0.6}>
-        {cut(
-          <Button key="back" plain label="Back to all settings" onPress={() => goTo($, null)}>
-            <Svg source={lines(BACK)} alt="" width={20} height={20} />
-          </Button>,
-        )}
-        <Text size="heading" weight="medium">{labelOf(at)}</Text>
-      </Box>,
-      [
-        (known || version) && boxed(undefined, [versionRow()]),
-        test && boxed(undefined, [testRow(test)]),
-        fields.length + hidden.length === 0 && <Text dimColor>This mod has no settings.</Text>,
-        boxed(undefined, loose.map(row)),
-        ...groups.map(group => boxed(group.title, group.fields.map(row))),
-        hidden.length > 0 && (
-          <Text dimColor size="footnote">
-            Not shown here: {hidden.join(', ')}
-          </Text>
-        ),
-        at === SELF && boxed('Your usual mods in a new project', usualRows),
-        await leaves(),
-      ],
-    )
-  })
+  on('ui.render', { component: 'Pane', requestId: PANEL, plugin: '*' } as { component: 'Pane' }, drawPane)
 }

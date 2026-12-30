@@ -2,7 +2,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import { runSettings } from './settings'
 
-type Notice = { title: string; text: string; link?: string; isError?: boolean; isPreview?: boolean }
+// `chat` is the id the overlay knows it by, if there is one, and `isWaiting` says that Claude goes on only with an answer.
+type Notice = { title: string; text: string; link?: string; chat?: string; isError?: boolean; isWaiting?: boolean; isPreview?: boolean }
 const LOOK_MS = 10_000 // how soon the question goes when it was answered in another session
 const PAUSE_MS = 1000 // a message sent during a reply starts the next one at once
 const SECONDS: Record<string, number> = { '5 seconds': 5, '30 seconds': 30, '5 minutes': 300 }
@@ -55,6 +56,17 @@ const show = async ($: EngineInterface, notice: Notice, options: Options) => {
     timeoutMs: 600_000,
   })
   if (exitCode !== 0) $.ui.log(stderr, { to: 'debug' })
+}
+
+// Not when it is over within a moment, such as a permission another mod gives.
+const tell = async ($: EngineInterface, options: Options, says: string, kind: Pick<Notice, 'isError' | 'isWaiting'>, isOver: () => boolean) => {
+  await $.clock.sleep(PAUSE_MS)
+  if (isOver() || (await isResting($))) return
+  const self = await findSelf($)
+  if (self?.entrypoint !== 'claude-desktop') return
+  const project = await projectOf($)
+  const chat = self.hostSessionId
+  await show($, { title: `${project === undefined ? 'Claude' : `Project ${project}`} ${says}`, text: self.name ?? '', ...(chat && { link: `claude://claude.ai/epitaxy/${chat}`, chat }), ...kind }, options)
 }
 
 const PREVIEW: Notice = { title: 'Project my-project has finished its work', text: 'This is how it looks', isPreview: true }
@@ -135,22 +147,32 @@ export const register: Register = (on, options) => {
     const ended = await next(e)
     if (e.agentId !== undefined || e.reason === 'aborted') return ended
     const own = turn
-    const tell = async () => {
-      await $.clock.sleep(PAUSE_MS)
-      if (turn !== own || (await isResting($))) return
-      const self = await findSelf($)
-      if (self?.entrypoint !== 'claude-desktop') return
-      const project = await projectOf($)
-      const who = project === undefined ? 'Claude' : `Project ${project}`
-      const isError = e.reason !== 'answer'
-      await show($, {
-        title: isError ? `${who} stopped with a problem` : `${who} has finished its work`,
-        text: self.name ?? '',
-        ...(self.hostSessionId && { link: `claude://claude.ai/epitaxy/${self.hostSessionId}` }),
-        ...(isError && { isError }),
-      }, options)
-    }
-    void tell().catch(() => undefined)
+    const isError = e.reason !== 'answer'
+    void tell($, options, isError ? 'stopped with a problem' : 'has finished its work', isError ? { isError } : {}, () => turn !== own).catch(() => undefined)
     return ended
+  })
+
+  // What Claude waits for. A helper of Claude's waits just the same.
+  on('classic.PermissionRequest', async ($, e, next) => {
+    if (e.tool_name === 'AskUserQuestion') return next(e) // told of below
+    let isOver = false
+    void tell($, options, e.tool_name === 'ExitPlanMode' ? 'has a plan ready for you' : 'needs your permission', { isWaiting: true }, () => isOver || next.signal.aborted).catch(() => undefined)
+    const answer = await next(e)
+    isOver = answer.decision !== undefined
+    return answer
+  })
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    let isOver = false
+    void tell($, options, 'has a question for you', { isWaiting: true }, () => isOver).catch(() => undefined)
+    try {
+      return await next(e)
+    } finally {
+      isOver = true
+    }
+  })
+  // A connector that asks for something, such as a sign-in.
+  on('classic.Elicitation', async ($, e, next) => {
+    void tell($, options, 'needs your input', { isWaiting: true }, () => next.signal.aborted).catch(() => undefined)
+    return next(e)
   })
 }

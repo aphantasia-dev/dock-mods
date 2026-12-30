@@ -6,6 +6,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Tab } from '../types'
+import { isInOverlay, tableOf } from './overlay'
 
 export const SELF = 'project-notes'
 const OWN = { label: 'Notes', path: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6', place: 1 }
@@ -61,7 +62,7 @@ export async function look($: EngineInterface): Promise<View> {
   const tabs = usable.filter(one => one.label !== undefined).sort((a, b) => a.place - b.place || a.name.localeCompare(b.name))
   const { pick } = all.reduce((newest, one) => (one.pick.at > newest.pick.at ? one : newest))
   const holder = all.find(one => one.holds)
-  return { tabs, settings: usable.find(one => one.label === undefined), canOpen: usable.some(one => one.opens), now: pick.name === null ? undefined : (usable.find(one => one.name === pick.name) ?? tabs[0]), pick, holder: holder?.name, isPlaced: holder?.isPlaced === true, isShown: holder?.isShown === true }
+  return { tabs, settings: usable.find(one => one.label === undefined), canOpen: usable.some(one => one.opens), now: pick.name === null ? undefined : (usable.find(one => one.name === pick.name) ?? tabs[0]), pick, holder: holder?.name, isPlaced: holder?.isPlaced === true, isShown: holder?.isShown === true || isInOverlay() }
 }
 
 // Whether the mod's own way in is to show: a button elsewhere, unless another mod has one for the whole panel. Not before it is
@@ -173,7 +174,7 @@ export const share = (on: Parameters<Register>[0]) => {
 // The top of the panel: the tabs, and below them the open one's name, its project and what it has at the right. A single tab is
 // only the row with its name.
 export function topRow($: EngineInterface, e: never, { tabs, settings, now, pick }: View, width: number, own?: { title?: string; project: string; right: unknown }) {
-  const { Box, Button, Svg, Text } = $.ui.resolve(e) as any
+  const { Box, Button, Svg, Text } = (tableOf(e) ?? $.ui.resolve(e)) as any
   const isAlone = tabs.length === 1 && tabs[0] === now
   const isOpen = settings !== undefined && now === settings
   // A tab, or the gear: its picture, which fades when it has just been opened or left.

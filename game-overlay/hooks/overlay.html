@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Claude overlay</title>
+<style>
+:root { --back: #1f1f1e; --raised: #2c2c2b; --field: #30302e; --line: #3f3f3d; --button: #2e2e2d; --on: #474745; --text: #f2f2f0; --soft: #a3a39f; --clay: #d97757; --green: #62b56d; --violet: #b79cf5; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--back); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid #7aa7e8; outline-offset: 1px; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.soft { color: var(--soft); }
+.grow { flex: 1; min-width: 0; }
+
+#stage { position: absolute; inset: 0 16px 110px; display: flex; gap: 16px; align-items: center; justify-content: center; }
+.piece { background: var(--back); border: 1px solid var(--line); border-radius: 16px; }
+#chats { width: 270px; height: min(780px, 82%); display: flex; flex-direction: column; padding: 14px 10px 10px; flex: none; }
+#chats[hidden] { display: none; }
+#chat { width: 760px; min-width: 0; height: min(780px, 82%); display: flex; flex-direction: column; }
+#panel { width: 400px; flex: none; height: min(780px, 82%); padding: 12px 0 12px 12px; }
+#panel[hidden] { display: none; }
+#panel .drawn { height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 3px 17px 3px 3px; }
+
+#head { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px; flex: none; } #dot:not(.asks, .working, .unread, .failed) { display: none; }
+#head b { font-weight: 600; } #head b, .chat span.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.failed { background: #e0645c; } .dot.unread { background: #6ea8f0; } .dot.asks { background: #e5b454; }
+.dot.working { background: var(--clay); animation: blink 1.4s infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+#talk { flex: 1; overflow-y: auto; padding: 6px 20px 12px; display: flex; flex-direction: column; gap: 16px; user-select: text; }
+#talk > :first-child { margin-top: auto; }
+.me { align-self: flex-end; max-width: 80%; background: var(--raised); border-radius: 12px; padding: 8px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.claude { max-width: 92%; font-size: 15px; line-height: 1.6; }
+.claude > * { margin: 0 0 8px; } .claude > :last-child { margin: 0; } .claude ul, .claude ol { padding-left: 22px; } .claude { overflow-wrap: anywhere; }
+.claude h4 { font-size: 15px; font-weight: 600; } .claude code { font: 13px Consolas, monospace; background: #1a1a19; border-radius: 4px; padding: 1px 5px; }
+.claude pre { font: 13px/1.5 Consolas, monospace; background: #1a1a19; border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.me.waits { opacity: .6; } .note { color: var(--soft); text-align: center; } .note .push { margin-top: 10px; color: var(--text); }
+.step { display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 13px; }
+.step svg { width: 15px; height: 15px; }
+.ask { border: 1px solid #6b4a3c; background: #2b2523; border-radius: 12px; padding: 14px 16px; }
+.ask code { display: block; margin: 8px 0 12px; padding: 7px 10px; border-radius: 7px; background: #1a1a19; font: 13px Consolas, monospace; }
+.ask b { font-weight: 600; } .ask pre { font: 13px/1.5 Consolas, monospace; margin: 8px 0 12px; padding: 8px 10px; border-radius: 7px; background: #1a1a19; max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.ask .out { color: #ee9d97; } .ask .in { color: #8fd099; } .ask p { margin: 4px 0 8px; }
+#asks { flex: none; max-height: 55%; overflow-y: auto; margin: 0 14px 12px; display: flex; flex-direction: column; gap: 10px; } #asks:empty { display: none; }
+.pick { display: block; width: 100%; text-align: left; padding: 8px 12px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); } .pick:hover { background: var(--on); } .pick[aria-pressed=true] { border-color: var(--clay); background: #42312b; }
+.pick span { display: block; font-size: 13px; color: var(--soft); }
+.other { background: var(--raised); border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; margin-bottom: 10px; font: inherit; color: inherit; width: 100%; }
+button:disabled { opacity: .5; cursor: default; }
+#chat { position: relative; } #skills { position: absolute; left: 14px; right: 14px; bottom: 74px; max-height: 290px; overflow-y: auto; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 8px 24px #0008; } #skills[hidden] { display: none; }
+.skill { display: flex; gap: 12px; width: 100%; padding: 7px 10px; border-radius: 8px; text-align: left; white-space: nowrap; } .skill.on { background: var(--on); } .skill span { color: var(--soft); overflow: hidden; text-overflow: ellipsis; flex: 1; }
+.row { display: flex; gap: 8px; align-items: center; }
+.push { padding: 6px 14px; border-radius: 8px; background: var(--on); } .push:hover { background: #555552; }
+.push.main { background: var(--text); color: #1a1a19; } .push.main:hover { background: #fff; }
+#write { margin: 0 14px 14px; background: var(--field); border: 1px solid var(--line); border-radius: 14px; display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 14px; }
+#write:focus-within { border-color: #5c5c59; }
+textarea { font: inherit; color: inherit; background: none; border: 0; outline: 0 !important; resize: none; width: 100%; }
+#text { max-height: 160px; padding: 5px 0; line-height: 22px; }
+textarea::placeholder { color: var(--soft); }
+#send { width: 32px; height: 32px; border-radius: 9px; background: var(--clay); color: #fff; display: grid; place-items: center; flex: none; }
+
+.square { width: 38px; height: 38px; border-radius: 10px; background: var(--button); color: var(--soft); display: grid; place-items: center; flex: none; }
+.square:hover { color: var(--text); } .square.on { background: var(--on); color: var(--text); }
+#list { flex: 1; overflow-y: auto; min-height: 0; }
+.project { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; margin-top: 8px; color: var(--soft); font-size: 13px; text-align: left; } .project:hover { color: var(--text); }
+.project svg { width: 14px; height: 14px; transition: transform .12s; } .project[aria-expanded=false] svg { transform: rotate(-90deg); }
+.chat { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border-radius: 8px; text-align: left; } .chat:hover { background: var(--button); } .chat.on { background: var(--on); }
+.chat .name { flex: 1; } .chat .time { color: var(--soft); font-size: 12px; } .chat .time.asks { color: #e5b454; }
+.more { padding: 5px 10px 5px 27px; color: var(--soft); font-size: 13px; } .more:hover { color: var(--text); }
+
+#bar { position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 11px 14px; white-space: nowrap; }
+.split { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+/* What the mods draw, as draw.js does it: the measures are those of Claude. */
+.drawn { display: flex; flex-direction: column; font: 14px/20px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: #ffffffed; } .drawn[hidden] { display: none; }
+.drawn img { display: block; max-width: 100%; }
+.drawn button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-shrink: 0; max-width: 100%; white-space: nowrap; }
+.drawn .plain { min-height: 1lh; padding: 0 6px; border-radius: 6px; } .drawn .plain:hover:enabled { background: #ffffff13; }
+.drawn .solid { height: 28px; padding: 0 12px; border-radius: 8px; background: #ffffff26; } .drawn .solid:hover:enabled { background: #ffffff37; }
+.drawn .solid.primary { background: #efefef; color: #191919; font-weight: 500; } .drawn .solid.primary:hover:enabled { background: #d7d7d7; } .drawn .dim { color: #ffffff91; }
+.drawn :is(input, textarea, select) { font: inherit; color: inherit; width: 100%; background: #ffffff0d; border: 0; border-radius: 8px; padding: 4px 12px; outline: 0; } .drawn textarea { padding: 8px 12px; flex: none; }
+.drawn select { color-scheme: dark; appearance: none; field-sizing: content; width: auto; max-width: 100%; height: 28px; padding: 0 28px 0 12px; cursor: pointer; background: #ffffff0d url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%23a3a39f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>') no-repeat right 6px center / 16px; } .drawn select:hover { background-color: #ffffff1a; } .drawn select option { background: var(--raised); } .drawn :is(input, textarea)::placeholder { color: #ffffff74; }
+.drawn :is(input, textarea, select, button, [tabindex]):focus-visible { outline: 0; box-shadow: inset 0 0 0 1px #0b0b0b, 0 0 0 1px #257de0; }
+.drawn [data-room=down] { margin-block-end: 8px; } .drawn [data-room=across] { margin-inline-end: 8px; } #bars [data-room=down] { margin-block-end: 12px; }
+.drawn button > span { min-width: 0; max-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.drawn .whole { display: flex; flex-shrink: 1; align-items: stretch; text-align: start; border-radius: 12px; } .drawn .whole.plain { padding: 0; } .drawn .whole.solid { height: auto; padding: 12px; } .drawn .whole.solid:hover:enabled { background: #ffffff2f; }
+.drawn .whole > span { display: flex; flex: auto; flex-direction: column; max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: break-word; } .drawn .whole > span > * { max-width: 100%; } .drawn .whole > span > div:only-child { flex-grow: 1; }
+#bars { width: 440px; } #bars .drawn button:not(.whole) { margin-block: -4px; } #bars .drawn .plain:not(.whole) { min-height: 28px; padding: 0 10px; border-radius: 8px; } #bars:empty, #bars:empty + .split { display: none; }
+
+kbd { font: 12px "Segoe UI", sans-serif; background: var(--raised); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+::-webkit-scrollbar { width: 8px; } ::-webkit-scrollbar-thumb { background: #4a4a48; border-radius: 4px; }
+@media (max-width: 1500px) { #panel { width: 360px; } #bars { width: 380px; } #chats { width: 230px; } }
+@media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
+</style>
+<svg style="display:none"><defs>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+  <symbol id="chats-sign" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM10 4v16M5.500 8H7M5.500 11H7"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+</defs></svg>
+
+<main id="stage">
+  <section class="piece" id="chats" aria-label="Projects and chats">
+    <div class="row" style="padding: 0 4px 0 10px; min-height: 28px"><b style="font-weight: 600; font-size: 16px">Chats</b><span class="grow"></span></div>
+    <div id="list"></div>
+  </section>
+
+  <section class="piece" id="chat" aria-label="Chat">
+    <div id="head"><span class="dot" id="dot"></span><b id="name"></b><span class="soft" id="project"></span><span class="grow"></span><button class="push" id="open">Open in Claude</button></div>
+    <div id="talk" aria-live="polite"></div>
+    <div id="asks"></div>
+    <div id="skills" role="listbox" aria-label="Skills and commands" hidden></div>
+    <div id="write"><textarea id="text" rows="1" placeholder="Message Claude" aria-label="Message"></textarea><button id="send" aria-label="Send"><svg><use href="#up"/></svg></button></div>
+  </section>
+
+  <section class="piece" id="panel" aria-label="Panel" hidden></section>
+</main>
+
+<nav class="piece" id="bar" aria-label="Toolbar">
+  <button class="square on" data-hides="chats" title="Chats" aria-label="Chats"><svg><use href="#chats-sign"/></svg></button>
+  <span class="split"></span>
+  <div id="bars"></div>
+  <span class="split"></span>
+  <span class="soft"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd>&nbsp; back to the game</span>
+</nav>
+
+<script src="draw.js"></script>
+<script>
+const $ = id => document.getElementById(id)
+const host = window.chrome?.webview
+const element = (kind, className, text) => Object.assign(document.createElement(kind), { className, textContent: text ?? '' })
+
+// Everything here comes from the chats: names and words are put in as text, and an answer's marks only after its text was made harmless.
+const harmless = text => text.replace(/[&<>"]/g, sign => `&#${sign.charCodeAt(0)};`)
+const inline = text => harmless(text).split(/(`[^`]+`)/).map((part, at) => at % 2 ? `<code>${part.slice(1, -1)}</code>` : part
+  .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')).join('')
+function toHtml(text) {
+  let html = '', words = [], list = ''
+  const flush = () => { if (words.length) html += `<p>${words.map(inline).join('<br>')}</p>`; words = []; if (list) html += `</${list}>`; list = '' }
+  const lines = text.split('\n')
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at]
+    if (/^\s*```/.test(line)) {
+      const code = []
+      while (++at < lines.length && !/^\s*```/.test(lines[at])) code.push(lines[at])
+      flush(); html += `<pre>${harmless(code.join('\n'))}</pre>`; continue
+    }
+    if (/^\s*\|/.test(line)) { // shortcut: a table stays as it was written, draw a real one when the chats need it.
+      const table = [line]
+      while (/^\s*\|/.test(lines[at + 1] ?? '')) table.push(lines[++at])
+      flush(); html += `<pre>${harmless(table.join('\n'))}</pre>`; continue
+    }
+    const item = /^\s*([-*]|\d+[.)])\s+(.*)/.exec(line), head = /^#+\s+(.*)/.exec(line)
+    if (item) {
+      const kind = /\d/.test(item[1]) ? 'ol' : 'ul'
+      if (list !== kind) { flush(); html += kind === 'ol' ? `<ol start="${parseInt(item[1])}">` : '<ul>'; list = kind }
+      html += `<li>${inline(item[2])}</li>`
+    } else if (head) { flush(); html += `<h4>${inline(head[1])}</h4>` } else if (line.trim() === '') flush()
+    else { if (list) flush(); words.push(line) }
+  }
+  flush()
+  return html
+}
+const DOES = [[/^(Edit|Write|NotebookEdit)$/, 'Changed files'], [/^(Bash|PowerShell)$/, 'Ran commands'], [/^(Read|Grep|Glob|ToolSearch)$/, 'Looked things up'], [/^Web|browser|chrome/i, 'Used the browser'], [/^(Agent|Workflow)$/, 'Asked a helper']]
+const toSteps = names => [...new Set(names.map(name => DOES.find(([which]) => which.test(name))?.[1] ?? 'Used tools'))].join(', ')
+
+// state: asks (waits for the person), working, unread (finished, not looked at), failed or none
+const STATES = { needs_input: 'asks', working: 'working', unread: 'unread', failed: 'failed' }
+const ORDER = ['asks', 'failed', 'working', 'unread'], WORDS = { asks: 'Needs you', failed: 'Stopped with a problem', working: 'Working', unread: 'Finished' }
+const closed = new Set(), full = new Set(), seen = new Map(), drafts = new Map(), waiting = new Map(), SHOWN = 5
+let chats = [], now, shown, asked = 0
+const stateOf = chat => { const state = STATES[chat.state]; return state === 'unread' && (chat.id === now || seen.get(chat.id) === chat.at) ? '' : state ?? '' }
+const ago = at => { const minutes = (Date.now() - at) / 60000; return !at ? '' : minutes < 1 ? 'now' : minutes < 60 ? `${Math.floor(minutes)} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d` }
+const current = () => chats.find(one => one.id === now)
+
+function drawChats() {
+  const at = $('list').scrollTop, held = document.activeElement?.dataset?.key
+  $('list').replaceChildren()
+  const button = (className, key, press) => { const one = element('button', className); one.dataset.key = key; one.onclick = press; $('list').append(one); return one }
+  for (const project of new Set(chats.map(one => one.project))) {
+    const all = chats.filter(one => one.project === project), isOpen = !closed.has(project)
+    const head = button('project', `project ${project}`, () => { isOpen ? closed.add(project) : closed.delete(project); drawChats() })
+    head.innerHTML = '<svg><use href="#down"/></svg>'; head.append(element('span', 'grow', project || 'No folder')); head.setAttribute('aria-expanded', isOpen)
+    const top = ORDER.find(state => all.some(one => stateOf(one) === state))
+    if (!isOpen && top) head.append(Object.assign(element('span', `dot ${top}`), { title: WORDS[top] }))
+    if (!isOpen) continue
+    for (const chat of full.has(project) ? all : all.filter((one, place) => place < SHOWN || one.id === now)) {
+      const state = stateOf(chat), row = button(chat.id === now ? 'chat on' : 'chat', chat.id, () => choose(chat.id)); row.title = chat.title
+      if (chat.id === now) row.setAttribute('aria-current', 'true')
+      row.append(Object.assign(element('span', `dot ${state}`), { title: WORDS[state] ?? '' }), element('span', 'name', chat.title || 'New chat'), element('span', state === 'asks' ? 'time asks' : 'time', state === 'asks' ? 'Needs you' : ago(chat.at)))
+    }
+    if (all.length > SHOWN) button('more', `more ${project}`, () => { full.has(project) ? full.delete(project) : full.add(project); drawChats() }).textContent = full.has(project) ? 'Show less' : `Show ${all.length - SHOWN} more`
+  }
+  $('list').scrollTop = at
+  if (held) $('list').querySelector(`[data-key="${CSS.escape(held)}"]`)?.focus()
+  const chat = current(), state = chat ? stateOf(chat) : ''
+  $('dot').className = `dot ${state}`; $('name').textContent = chat?.title ?? ''; $('project').textContent = chat?.project ?? ''; $('open').hidden = !chat
+}
+
+const isDown = () => $('talk').scrollHeight - $('talk').scrollTop - $('talk').clientHeight < 40
+const down = () => { $('talk').scrollTop = $('talk').scrollHeight }
+function note(text) { const one = element('div', 'note', text); $('talk').replaceChildren(one) }
+function drawTalk() {
+  const chat = current(), canWrite = Boolean(chat?.isLive && shown)
+  $('text').disabled = $('send').disabled = !canWrite; $('text').placeholder = canWrite ? 'Message Claude, / for skills' : ''
+  if (!chat) return note(chats.length ? 'Choose a chat on the left.' : 'Looking for your chats…')
+  if (!chat.isLive) return note('This chat is asleep. Open it once in Claude, then it works here too.')
+  if (!shown) return note(Date.now() - asked < 6000 ? 'Loading…' : stateOf(chat) === 'working' ? 'This chat is connected as soon as Claude has finished its current answer.' : 'This chat is not connected. You can open it in Claude.')
+  const wasDown = isDown(), at = $('talk').scrollTop
+  const rows = shown.rows.map(row => {
+    if (row.me !== undefined) return element('div', 'me', row.me)
+    if (row.claude !== undefined) { const one = element('div', 'claude'); one.innerHTML = toHtml(row.claude); return one }
+    const one = element('div', 'step'); one.innerHTML = '<svg><use href="#tick"/></svg>'; one.append(toSteps(row.steps)); return one
+  })
+  const lately = shown.rows.filter(row => row.me !== undefined).slice(-5).map(row => row.me)
+  const left = (waiting.get(now) ?? []).filter(text => !lately.includes(text)); waiting.set(now, left)
+  rows.push(...left.map(text => element('div', 'me waits', text)))
+  if (stateOf(chat) === 'asks' && !shown.asks?.length && Date.now() - answered > 8000) { const one = element('div', 'ask', 'Claude is waiting for your answer. '); one.append(Object.assign(element('button', 'push main', 'Answer in Claude'), { onclick: openThere, style: 'margin-left: 8px' })); rows.push(one) }
+  else if (shown.isWorking && !shown.asks?.length || left.length && !shown.problem) { const one = element('div', 'step'); one.append(element('span', 'dot working'), 'Claude is working…'); rows.push(one) }
+  if (shown.problem) rows.push(element('div', 'note', shown.problem))
+  if (!rows.length) return note('Nothing written yet.')
+  $('talk').replaceChildren(...rows)
+  if (wasDown) down(); else $('talk').scrollTop = at
+}
+// What Claude asks, whole, so that a yes is never given to something unseen.
+const ownTool = name => { const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? []; return tool ? `${tool} from ${server}` : name }
+function toAsk({ tool, input }) {
+  const { command, description, file_path, notebook_path, url, ...rest } = input ?? {}, parts = []
+  const code = (text, className = '') => { const last = parts.at(-1), one = last?.tagName === 'PRE' ? last : element('pre'); one.append(element('span', className, text)); if (one !== last) parts.push(one) }
+  const head = text => parts.push(element('b', '', text))
+  if ((tool === 'Bash' || tool === 'PowerShell') && command) {
+    head('Can Claude run this command?'); if (description) parts.push(element('p', 'soft', description)); code(command)
+    if (Object.keys(rest).length) code(`\n${JSON.stringify(rest)}`, 'soft')
+  } else if (tool === 'Edit' && file_path) {
+    head('Can Claude change this file?'); parts.push(element('p', 'soft', file_path)); code(`${rest.old_string}\n`, 'out'); code(rest.new_string, 'in'); if (rest.replace_all) code('\n(everywhere in the file)', 'soft')
+  } else if (tool === 'Write' && file_path) {
+    head('Can Claude write this file?'); parts.push(element('p', 'soft', file_path)); code(rest.content, 'in')
+  } else { head(`Can Claude use ${ownTool(tool)}?`); code(JSON.stringify(input, null, 2)) }
+  return parts
+}
+let answered = 0, drawn = ''
+function drawAsks() {
+  const asks = current() && shown?.asks || [], key = `${now} ${asks.map(ask => ask.id).join(' ')}`
+  if (key === drawn) return // what is half filled in stays
+  drawn = key; const since = Date.now(), wasDown = isDown()
+  $('asks').replaceChildren(...asks.map(ask => {
+    const box = element('div', 'ask'), row = element('div', 'row')
+    const reply = (label, className, toAnswer) => {
+      const one = element('button', className, label)
+      one.onclick = () => {
+        const answer = toAnswer(); if (!answer || Date.now() - since < 500) return // a press meant for what was there before
+        answered = Date.now(); host?.postMessage(`send ${now}\n${JSON.stringify({ answer: ask.id, at: answered, ...answer })}`)
+        box.querySelectorAll('button, input').forEach(each => { each.disabled = true }); one.textContent = 'Sent'; $('text').focus()
+      }
+      row.append(one)
+    }
+    if (ask.tool !== 'AskUserQuestion') {
+      box.append(...toAsk(ask)); reply('Allow once', 'push main', () => ({ allow: true })); reply('Deny', 'push', () => ({ allow: false }))
+    } else {
+      const fields = ask.input.questions.map(({ question, options = [], multiSelect }) => {
+        const picks = options.map(({ label, description }) => {
+          const one = element('button', 'pick', label); one.value = label; one.setAttribute('aria-pressed', false); if (description) one.append(element('span', '', description))
+          one.onclick = () => { const isOn = one.getAttribute('aria-pressed') === 'true'; if (!multiSelect) picks.forEach(each => each.setAttribute('aria-pressed', false)); one.setAttribute('aria-pressed', !isOn) }
+          return one
+        })
+        const other = Object.assign(element('input', 'other'), { placeholder: options.length ? 'Something else' : 'Your answer', ariaLabel: `${question} Your own answer` })
+        other.oninput = () => { if (!multiSelect && other.value) picks.forEach(each => each.setAttribute('aria-pressed', false)) }
+        box.append(element('b', '', question), element('p'), ...picks, other)
+        return () => [question, [...picks.filter(each => each.getAttribute('aria-pressed') === 'true').map(each => each.value), other.value.trim()].filter(Boolean).join(', ')]
+      })
+      reply('Send answer', 'push main', () => { const answers = fields.map(field => field()); return answers.every(([, answer]) => answer) && { answers: Object.fromEntries(answers) } })
+    }
+    box.append(row); return box
+  }))
+  if (wasDown) down()
+}
+
+// The list of skills and commands, while the message is a slash and the start of a name.
+let commands = [], found = [], marked = 0
+function drawSkills() {
+  const typed = /^\/(\S*)$/.exec($('text').value)?.[1].toLowerCase()
+  const starts = one => one.name.toLowerCase().split(':').some(part => part.startsWith(typed))
+  found = typed === undefined ? [] : [...commands.filter(starts), ...commands.filter(one => !starts(one) && one.name.toLowerCase().includes(typed))]
+  marked = Math.min(marked, Math.max(found.length - 1, 0)); $('skills').hidden = !found.length
+  $('skills').replaceChildren(...found.map((one, at) => {
+    const row = element('button', at === marked ? 'skill on' : 'skill', `/${one.name}`); row.append(element('span', '', one.about)); row.setAttribute('role', 'option'); row.setAttribute('aria-selected', at === marked); row.tabIndex = -1
+    row.onclick = () => take(at); return row
+  }))
+  $('skills').children[marked]?.scrollIntoView({ block: 'nearest' })
+}
+function take(at) { $('text').value = `/${found[at].name} `; $('text').focus(); drawSkills() }
+function choose(id) {
+  if (now) drafts.set(now, $('text').value)
+  now = id; shown = undefined; commands = []; asked = Date.now()
+  const chat = current(); if (chat) seen.set(id, chat.at)
+  host?.postMessage(`choose ${id}`); clearDrawn([...spots.keys()]); room = ''; tellRoom()
+  $('text').value = drafts.get(id) ?? ''; grow(); drawSkills(); drawAsks(); drawChats(); drawTalk(); down(); $('text').focus()
+  setTimeout(() => { if (now === id && !shown) drawTalk() }, 6100)
+}
+function grow() { const text = $('text'); text.style.height = 'auto'; text.style.height = `${Math.min(text.scrollHeight, 160)}px` }
+function send() {
+  const text = $('text').value.trim()
+  if (!text || !shown) return
+  $('text').value = ''; grow(); drawSkills(); waiting.set(now, [...(waiting.get(now) ?? []), text]); shown.problem = ''
+  host?.postMessage(`send ${now}\n${JSON.stringify({ text, at: Date.now() })}`); drawTalk(); down()
+}
+
+// What the mods draw for this chat: beside it the panel, one mod's at a time, and under it their rows. A press goes back to the mod.
+const spots = new Map() // by the file it came in: { panel, row }
+let old = new Set(), filledAt = 0, room = ''
+const inPanel = () => $('panel').contains(document.activeElement)
+function measure() {
+  const char = element('i'), panel = $('panel').clientWidth || (innerWidth > 1500 ? 398 : 358); char.style.cssText = 'position:absolute;visibility:hidden;width:100ch'; const host = element('div', 'drawn'); host.append(char); document.body.append(host)
+  const ch = char.offsetWidth / 100; host.remove()
+  return { columns: Math.floor((panel - 40) / ch), rows: Math.floor(($('chat').clientHeight - 32) / 20), barColumns: Math.floor((innerWidth > 1500 ? 440 : 380) / ch), isFocused: inPanel() }
+}
+function tellRoom(acts = []) {
+  if (!now) return
+  const next = measure(), all = now + JSON.stringify(next); if (all === room && !acts.length) return
+  room = all; host?.postMessage(`send ${now}\n${JSON.stringify({ room: next, acts, at: Date.now() })}`)
+}
+function clearDrawn(files) { for (const file of files) { spots.get(file)?.panel.remove(); spots.get(file)?.row.remove(); spots.delete(file) } showPanel() }
+// While one mod's panel makes room for another's there is none for a moment.
+let hiding
+function showPanel() {
+  const all = [...spots.values()].filter(spot => spot.at), top = all.sort((a, b) => b.at - a.at)[0]
+  clearTimeout(hiding)
+  if (!top) { hiding = setTimeout(() => { $('panel').hidden = true; tellPieces() }, 150); return }
+  for (const spot of spots.values()) spot.panel.hidden = spot !== top
+  if ($('panel').hidden) { $('panel').hidden = false; tellPieces() }
+}
+function drawMod(file, { mod, drawn }) {
+  old.delete(file)
+  if (!spots.has(file)) {
+    const spot = { panel: element('div', 'drawn'), row: element('div', 'drawn'), at: 0 }; spots.set(file, spot); $('panel').append(spot.panel)
+    spot.row.dataset.file = file; $('bars').insertBefore(spot.row, [...$('bars').children].find(one => one.dataset.file > file) ?? null)
+  }
+  const spot = spots.get(file), act = place => (key, act, value) => tellRoom([{ mod, place, key, act, value }])
+  spot.at = drawn.Pane ? spot.at || performance.now() : 0
+  if (drawn.Pane) { spot.panel.hidden = false; patch(spot.panel, [drawn.Pane], act('Pane')) }
+  patch(spot.row, [drawn.AbovePrompt], act('AbovePrompt')); spot.row.hidden = !drawn.AbovePrompt
+  showPanel()
+}
+function fill({ at, text }) {
+  if (at <= filledAt || Date.now() - at > 10_000) return // came here before
+  filledAt = at; const box = $('text'); box.value = box.value.trim() ? `${box.value}\n${text.trim()}` : text.trim(); grow(); drawSkills(); box.focus()
+}
+const renew = () => { old = new Set(spots.keys()); setTimeout(() => clearDrawn(old), 3000); room = ''; tellRoom() }
+document.addEventListener('focusin', () => tellRoom()); document.addEventListener('focusout', () => setTimeout(tellRoom)); addEventListener('resize', () => tellRoom())
+const openThere = () => { if (now) host?.postMessage(`show ${now}`) }
+$('text').oninput = () => { grow(); marked = 0; drawSkills() }
+$('text').onkeydown = e => {
+  if (found.length && !e.isComposing) {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
+    if (step) { e.preventDefault(); marked = (marked + step + found.length) % found.length; return drawSkills() }
+    if (e.key === 'Tab' || e.key === 'Enter' && $('text').value !== `/${found[marked].name}`) { e.preventDefault(); return take(marked) }
+    if (e.key === 'Escape') { e.stopPropagation(); found = []; $('skills').hidden = true; return }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send() }
+}
+$('send').onclick = send; $('open').onclick = openThere
+document.querySelectorAll('[data-hides]').forEach(one => { one.onclick = () => { const piece = $(one.dataset.hides); piece.hidden = !piece.hidden; one.classList.toggle('on', !piece.hidden) } })
+document.onkeydown = e => { if (e.key === 'Escape') host?.postMessage('close') }
+
+// The window is cut to the pieces, so that the game shows between them.
+let last = ''
+function tellPieces() {
+  const by = devicePixelRatio
+  const all = [...document.querySelectorAll('.piece')].filter(one => !one.hidden).map(one => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.width, r.height, 16].map(n => Math.round(n * by)).join(',') }).join(';')
+  if (all !== last) host?.postMessage(`pieces ${last = all}`)
+}
+document.querySelectorAll('.piece').forEach(one => new ResizeObserver(tellPieces).observe(one)); addEventListener('resize', tellPieces)
+
+host?.addEventListener('message', e => {
+  const at = e.data.indexOf('\n'), kind = at < 0 ? e.data : e.data.slice(0, at)
+  let value
+  try { value = at < 0 ? undefined : JSON.parse(e.data.slice(at + 1)) } catch { return } // half written, the whole one comes next
+  if (kind === 'go' && value !== now) {
+    if (!chats.some(one => one.id === value)) chats = [{ id: value, title: '', project: '', isLive: true, isNew: true, at: Date.now() }, ...chats] // newer than the list
+    choose(value)
+  }
+  if (kind === 'opened') { asked = Date.now(); tellPieces(); renew(); drawChats(); drawTalk(); down(); $('text').focus() }
+  if (kind === 'list') { const here = current(); chats = value; if (!current() && here?.isNew && Date.now() - asked < 10_000) chats = [here, ...chats]; if (!current()) { const first = chats.find(one => one.isLive); if (first) return choose(first.id) } drawChats(); drawTalk() }
+  if (kind === 'drawn filled.json' && value.filled) fill(value.filled)
+  else if (kind.startsWith('drawn ') && value.drawn) drawMod(kind, value)
+  if (kind === 'commands' && now) { commands = value; drawSkills() }
+  if (kind === 'chat' && value.id === now) { const isFirst = !shown; shown = value; drawTalk(); drawAsks(); if (isFirst) { down(); $('text').focus() } }
+})
+drawChats(); drawTalk()
+</script>
+</html>

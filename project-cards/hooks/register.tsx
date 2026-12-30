@@ -1,6 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
+import { make as list } from './cards'
+import { eventOf, inTurn, none, send, tableOf, take } from './overlay'
+import type { Look } from './overlay'
 import { runSettings } from './settings'
 import type { Flow, Card, Deck, Picture, Run, Step } from '../types'
 import { hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
@@ -1158,6 +1161,788 @@ const runCards = async ($: EngineInterface, typed: string): Promise<string> => {
   return isUnknown ? `Cards does not know "${typed}".\n\n${COMMANDS}` : text
 }
 
+const draw = async ($: EngineInterface, e: any, next: any) => {
+  const view = await look($)
+  if (e.component === 'Pane' && view.now?.name !== SELF) {
+    leavePane()
+    return next(e)
+  }
+  const { key: cardsKey, cards: stored, steps, archive } = await read($, deck)
+  if (('hasSurvey' in e.props && e.props.hasSurvey) || cardsKey === '') return next(e)
+  if (e.component === 'AbovePrompt' && !(await isAway($, e.surface))) return next(e)
+
+  const table = tableOf(e) ?? $.ui.resolve(e)
+  const { Box, Button, Input, Text } = table
+  const Client = 'Client' in table ? table.Client : undefined
+  const Svg = 'Svg' in table ? table.Svg : undefined
+  // What a button holds: its picture, or its label where there are none. As big as the light under the pointer, in pixels,
+  // so that is the same on all of them in every font.
+  const icon = (name?: keyof typeof ICONS, isDim?: boolean, colors?: [string, string]) =>
+    Svg && <Svg source={name ? picture(name, isDim, colors).replace('0 0 24 24', '-9 -9 42 42') : BLANK} alt="" width={28} height={28} />
+  // The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button.
+  const snug = (button: JSX.Element, isPlain = false) =>
+    Svg && !isPlain ? (
+      <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR}>
+        {button}
+      </Box>
+    ) : (
+      button
+    )
+  // Its name, shown while the pointer is on it, in a box that looks like the app's own. The app's own is no use here: it
+  // stays open, or another one opens, when what is drawn changes under it. `beside` puts it past the buttons next to it.
+  const named = (name: string, button: JSX.Element | undefined, beside: ({ left: number } | { right: number }) & { top?: number; bottom?: number; width?: number }, key = name) => {
+    const scope = `name-${key}`
+    return Svg ? (
+      <Box key={scope} marginY={-0.4} hover={{ backgroundColor: CLEAR, scope } /* a group needs a style to light */}>
+        {button}
+        <Box position="absolute" top={-1} bottom={-1} {...beside} alignItems="center" display="none" hover={{ display: 'flex', scope }}>
+          {/* Two dark edges for a shadow. */}
+          <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
+            <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
+              <Text>{name.replaceAll(' ', '\u00a0') /* so it stays on one line */}</Text>
+            </Box>
+          </Box>
+        </Box>
+      </Box>
+    ) : (
+      button
+    )
+  }
+  if (e.component === 'AbovePrompt')
+    return (
+      <Box flexDirection="row" alignItems="center" gap={1}>
+        <Text bold>Cards</Text>
+        <Text dimColor>· {cardsKey.split('/').pop()}</Text>
+        <Box flexGrow={1} />
+        {named(
+          'Open',
+          snug(
+            <Button
+              key="open"
+              plain
+              label="Open"
+              onPress={async () => {
+                if (!(await showCards($))) $.ui.toast('The cards found no room beside the chat')
+              }}
+            >
+              {icon('big') ?? 'Open'}
+            </Button>,
+          ),
+          { right: 4.8 },
+        )}
+      </Box>
+    )
+
+  const { isFocused } = e.props
+  const bodyColumns = e.props.bodyColumns - GUTTER
+  const isTheirs = (card: Card) => Number(!running.has(card.id)) // below the ones this session works on
+  const cards = stored.toSorted((a, b) => sectionOf(a) - sectionOf(b) || isTheirs(a) - isTheirs(b))
+  const adjusts = await read($, isAdjusting)
+  const add = async (typed: string) => {
+    let card: Card | undefined
+    await enqueue(async () => {
+      entryOpen = false
+      card = await addCard($, cardsKey, typed)
+      if (!card) entryOpen = true
+    })
+    // Not in the queue, so nothing else waits for the answer.
+    if (card && card.text !== '' && adjusts) await adjustCard($, cardsKey, card)
+  }
+  const newRoom = cards.length > 0 ? 5.6 : 0
+  const clearRoom = cards.some(isDone) ? 5.6 : 0
+  const undoRoom = (steps.length > 0 ? 5.6 : 0) + clearRoom + newRoom // before the buttons that are always there
+  const canCombine = cards.length > 1 && cards.length <= MOVABLE_MAX
+  const combineRoom = canCombine ? 5.6 : 0
+  const setPicks = (ids?: number[]) => {
+    picked = ids && { cardsKey, ids }
+    $.ui.invalidate('ui.render')
+  }
+  const adjust = named(
+    `Adjust with AI: ${adjusts ? 'on' : 'off'}`,
+    snug(
+      <Button
+        key="adjust"
+        plain
+        label={`Adjust with AI: ${adjusts ? 'on' : 'off'}`}
+        onPress={() => setAdjusting($, !adjusts)}
+      >
+        {icon('adjust', false, adjusts ? ORANGE : GRAY)}
+      </Button>,
+    ),
+    { right: undoRoom + combineRoom + 5.6 + 4.8 },
+  )
+  const undo =
+    steps.length > 0 &&
+    named(
+      'Undo',
+      snug(
+        <Button key="undo" plain label="Undo" onPress={() => enqueue(async () => void (await undoStep($, cardsKey)))}>
+          {icon('undo')}
+        </Button>,
+      ),
+      { right: 4.8 },
+    )
+  const isArchive = archiveAt === view.pick.at
+  const showArchive = (isOpen: boolean) => {
+    leavePane()
+    picked = undefined
+    isEmptying = false
+    archiveAt = isOpen ? view.pick.at : undefined
+    $.ui.invalidate('ui.render')
+  }
+  // Always there, so nothing moves when the first card gets into it.
+  const openArchive = named(
+    isArchive ? 'Back to the cards' : 'Archive',
+    snug(
+      <Button key="archive" plain label={isArchive ? 'Back to the cards' : 'Archive'} onPress={() => showArchive(!isArchive)}>
+        {icon('archive', archive.length === 0 && !isArchive, isArchive ? ORANGE : undefined) ?? 'Archive'}
+      </Button>,
+    ),
+    { right: isArchive ? (archive.length > 0 ? 5.6 : 0) + 4.8 : undoRoom + combineRoom + 4.8 },
+  )
+  if (isArchive) {
+    const ask = (isAsking: boolean) => {
+      isEmptying = isAsking
+      $.ui.invalidate('ui.render')
+    }
+    const remove = (ids: number[]) =>
+      enqueue(async () => {
+        isEmptying = false
+        await deleteArchived($, cardsKey, ids)
+      })
+    const empty =
+      archive.length > 0 &&
+      named(
+        'Empty archive',
+        snug(
+          <Button key="empty" plain label="Empty archive" onPress={() => ask(!isEmptying)}>
+            {icon('clear', false, isEmptying ? ORANGE : undefined) ?? 'Empty'}
+          </Button>,
+        ),
+        { right: 4.8 },
+      )
+    let left = ARCHIVE_THUMBS
+    return (
+      <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
+        {topRow($, e, view, bodyColumns, { title: 'Archive', project: cardsKey.split('/').pop()!, right: [empty, openArchive] })}
+        {isEmptying && archive.length > 0 && (
+          <Box flexDirection="row" alignItems="center" gap={1} width={bodyColumns}>
+            <Text>{`Delete ${archive.length === 1 ? 'this card' : `all ${archive.length} cards`} forever?`}</Text>
+            <Box flexGrow={1} />
+            <Button key="empty-no" label="Cancel" onPress={() => ask(false)} />
+            <Button key="empty-yes" variant="primary" label="Delete" onPress={() => remove(archive.map(card => card.id))} />
+          </Box>
+        )}
+        {archive.map(card => {
+          const id = card.id.toString(36)
+          const text = cut(partsOf(card).join('\n').split('\n').slice(0, ARCHIVE_LINES).join('\n'), ARCHIVE_TEXT)
+          const images = imagesOf([card])
+          const pictures = images.slice(0, 3).map(image => thumbPicture(image).replace(/<circle.*$/s, '</svg>')) // without its ✕
+          const hasRoom = !!Svg && (left -= pictures.join('').length) >= 0
+          return (
+            <Box key={`archived-${id}`} flexDirection="column" gap={1} width={bodyColumns} borderStyle="single" borderColor={SOFT} backgroundColor={FILL} paddingX={PAD} paddingY={PAD}>
+              {text !== '' && <Text>{text}</Text>}
+              {hasRoom && images.length > 0 && (
+                <Box flexDirection="row" gap={1}>
+                  {pictures.map(source => <Svg source={source} alt="Image" width={72} height={48} />)}
+                </Box>
+              )}
+              <Box flexDirection="row" alignItems="center" gap={1}>
+                {images.length > (hasRoom ? 3 : 0) && <Text dimColor size="footnote">{plural(images.length, 'image')}</Text>}
+                <Box flexGrow={1} />
+                <Button key={`gone-${id}`} plain dimColor label="Delete forever" onPress={() => remove([card.id])} />
+                <Button key={`restore-${id}`} label="Restore" onPress={() => enqueue(() => restoreArchived($, cardsKey, card.id))} />
+              </Box>
+            </Box>
+          )
+        })}
+        <Text dimColor size="footnote">
+          {archive.length === 0 ? 'Cards you delete land here, so you can bring them back.' : `The last ${ARCHIVE_MAX} deleted cards stay here.`}
+        </Text>
+      </Box>
+    )
+  }
+  const framed = (field: JSX.Element) => (
+    <Box flexDirection="column" overflow="hidden" borderStyle="single" borderColor="promptBorder" padding={0} backgroundColor="userMessageBackground">
+      {/* On the color the strips below are made for. */}
+      <Box flexDirection="column" paddingY={FIELD_PAD} backgroundColor="rgba(137,137,137,0.106)">
+        {field}
+      </Box>
+      {/* The page's color under two films: together the field's color, exact in dark mode, a shade off in light. */}
+      {COVERS.map(place => (
+        <Box position="absolute" backgroundColor="userMessageBackground" {...place}>
+          <Box flexGrow={1} backgroundColor="promptBorderShimmer">
+            <Box flexGrow={1} backgroundColor="rgba(255,255,255,0.0625)" />
+          </Box>
+        </Box>
+      ))}
+    </Box>
+  )
+  const picks = picked?.cardsKey === cardsKey ? picked.ids.filter(id => cards.some(card => card.id === id)) : undefined
+  const edited = picks ? undefined : edit?.cardsKey === cardsKey ? cards.find(card => card.id === edit!.id) : undefined
+  const hasEntry = !picks && !edited && (cards.length === 0 || (entryOpen ?? (!!entry || entryImages.length > 0)))
+  const fieldKey = edited ? `edit-${edited.id}` : hasEntry ? 'card' : 'none'
+  if (fieldKey !== drawnField) {
+    drawnField = fieldKey
+    shown.room = 0
+    entryValue = entry
+    if (edit) edit.value = edit.text
+  }
+  const fieldText = () => (edited ? edit?.text : entry) ?? ''
+  const rest = edited?.text.slice(FIELD_MAX) ?? '' // what the field cannot show is kept
+  const change = (typed: string) => enqueue(() => changeCard($, typed))
+  const room = (edited ? bodyColumns - BESIDE : entryWidth(bodyColumns)) - SIDES
+  const rows = picks ? 1 : fieldText() && shown.room === room ? shown.rows : entryRows(fieldText(), room)
+  askedRows = rows
+  const fieldRows = Math.min(MAX_ROWS, rows + SPARE)
+  const input = (
+    <Input
+      key={fieldKey}
+      rows={fieldRows}
+      value={edited ? (isFocused === false ? edit!.text : edit!.value)?.slice(0, FIELD_MAX) : isFocused === false ? entry : entryValue}
+      placeholder={edited ? 'Card text' : 'New card'}
+      autoFocus={(!!edited || entryOpen === true) || undefined}
+      onInput={value => {
+        const wanted = growRows(fieldText(), value + rest, room)
+        const isGrown = wanted !== askedRows
+        askedRows = wanted
+        const isRedrawn = isGrown || (edited ? edit?.value : entryValue) !== undefined || isFocused === false
+        if (edited) {
+          if (edit?.id !== edited.id) return // came late
+          edit.text = value + rest
+          edit.value = undefined
+        } else {
+          entry = value
+          entryValue = undefined
+          entryOpen = true // also once it is empty
+        }
+        if (isRedrawn) $.ui.invalidate('ui.render')
+      }}
+      onSubmit={edited ? value => change(value + rest) : add}
+    />
+  )
+  const entryField = framed(
+    <Box flexDirection="column" height={rows + INSIDE} overflow="hidden">
+      <Box flexDirection="column" flexShrink={0}>
+        {input}
+      </Box>
+    </Box>,
+  )
+
+  // Lies over a part of a picture and lights up under the pointer, more than the app's light, which is hard to see there.
+  // A button over a picture, with its own light. The app's light has rounder corners than the picture, or is no circle, so
+  // the button hangs out on all sides and the box around it, as big as what is `under` it, cuts both lights to one shape.
+  const over = (button: { key: string; label: string; onPress: () => unknown }, width: number, height: number, light: number, borderStyle: string, under = BLANK) =>
+    Svg && (
+      <Box flexShrink={0} overflow="hidden" padding={0} borderStyle={borderStyle} borderColor={CLEAR}>
+        <Svg source={under} alt="" width={width} height={height} />
+        <Box position="absolute" left={-2} right={-2} top={-0.8} bottom={-0.8} alignItems="center" justifyContent="center">
+          <Button {...button} plain>
+            <Box hover={{ backgroundColor: `rgba(255,255,255,${light})` }}>
+              <Svg source={BLANK} alt="" width={width + 24} height={height + 24} />
+            </Box>
+          </Button>
+        </Box>
+      </Box>
+    )
+  // An image with its ✕. `above` places the names of the two buttons, over a height of so many lines.
+  const thumb = (one: Picture, above: (height: number) => { left: number; top: number; bottom: number }, remove: () => Promise<unknown>, isUnseen = false) => {
+    const name = one.file.slice(0, 6)
+    return (
+      <Box flexShrink={0} width={THUMB.width} height={THUMB.height - 0.4} alignItems="center">
+        {/* As wide as the picture, in pixels, so the ✕ is where the picture shows it in every font. */}
+        <Box flexShrink={0}>
+          {named(
+            'Open image',
+            over({ key: `open-${name}`, label: 'Open image', onPress: () => openImage($, one.file) }, 70, 46, 0.12, 'single', isUnseen ? BLANK : thumbPicture(one).replace('0 0 72 48', '1 1 70 46')),
+            above(THUMB.height - 0.4),
+            `open-${name}`,
+          )}
+          <Box position="absolute" right={0} top={0}>
+            {named(
+              'Remove image',
+              over({ key: `remove-${name}`, label: 'Remove image', onPress: () => enqueue(async () => void (await remove())) }, 18, 18, 0.3, 'round'),
+              above(1),
+              `remove-${name}`,
+            )}
+          </Box>
+        </Box>
+      </Box>
+    )
+  }
+  // One row, so the top stays small. The others show up as those are removed.
+  const entryFit = Math.max(1, Math.floor((bodyColumns - 5) / THUMB.width))
+  const entryThumbs = Svg && hasEntry && entryImages.length > 0 && (
+    <Box flexDirection="row" alignItems="center" height={ENTRY_THUMBS} gap={0}>
+      {entryImages.slice(0, entryFit).map(one =>
+        thumb(one, height => ({ left: 0, top: -2.4, bottom: height }), () => removeEntryImage($, cardsKey, one)),
+      )}
+      {entryImages.length > entryFit && <Text dimColor>+{entryImages.length - entryFit}</Text>}
+    </Box>
+  )
+
+  const combine =
+    canCombine &&
+    named(
+      'Combine cards',
+      snug(
+        <Button
+          key="combine"
+          plain
+          label="Combine cards"
+          onPress={async () => {
+            if (edited) await change(edit!.text) // so nothing typed is lost
+            setPicks(picks ? undefined : [])
+          }}
+        >
+          {icon('combine', false, picks && ORANGE) ?? 'Combine'}
+        </Button>,
+      ),
+      { right: undoRoom + 4.8 },
+    )
+  const clear =
+    clearRoom > 0 &&
+    named(
+      'Delete done cards',
+      snug(
+        <Button key="clear" plain label="Delete done cards" onPress={() => enqueue(async () => void (await removeCards($, cardsKey, isDone)))}>
+          {icon('clear') ?? 'Delete done'}
+        </Button>,
+      ),
+      { right: undoRoom - newRoom - clearRoom + 4.8 },
+    )
+  const openEntry =
+    newRoom > 0 &&
+    named(
+      'New card',
+      snug(
+        // Another button once it was pressed, as for editing, so the field gets the cursor.
+        <Button
+          key={hasEntry ? 'new-close' : 'new'}
+          plain
+          label="New card"
+          onPress={async () => {
+            if (edited) await change(edit!.text) // so nothing typed is lost
+            picked = undefined
+            entryOpen = !hasEntry
+            $.ui.invalidate('ui.render')
+          }}
+        >
+          {icon('add', false, hasEntry ? ORANGE : undefined) ?? '+'}
+        </Button>,
+      ),
+      { right: undoRoom - newRoom + 4.8 },
+    )
+  const combinePicks = async () => {
+    if (picks!.length < 2) $.ui.toast('Click at least two cards to combine them')
+    else if (await inQueue(() => combineCards($, cardsKey, picks!))) setPicks()
+  }
+
+  // Long cards that show only their first lines, or could, and what their button says.
+  const folds = new Map(
+    (setting.isShort ? cards : []).flatMap(card => {
+      if (card === edited) return []
+      const linesOf = (text: string) => cardText(text, bodyColumns).lines[font]!
+      const texts = partsOf(card)
+      const count = imagesOf([card]).length
+      if (count === 0 && texts.reduce((sum, text) => sum + linesOf(text), 0) <= FOLDED) return []
+      const joined = texts.join('\n')
+      const more = Math.max(0, linesOf(joined) - FOLDED)
+      const hides = [more > 0 && plural(more, 'more line'), count > 0 && plural(count, 'image')].filter(Boolean).join(' · ') || 'Show all'
+      const isFolded = !unfolded.has(card.id)
+      return [[card.id, { isFolded, label: isFolded ? `▾ ${hides}` : '▴ Show less', short: isFolded ? '▾ more' : '▴ less', text: more > 0 ? firstLines(joined, bodyColumns) : joined }] as const]
+    }),
+  )
+  const bodyOf = (card: Card): Card => {
+    const fold = folds.get(card.id)
+    return fold?.isFolded ? { ...card, text: fold.text, images: undefined, parts: undefined } : card
+  }
+  const bodies = cards.map(bodyOf)
+  const allThumbs = Math.min(THUMBS_MAX, imagesOf(bodies).reduce((sum, image) => sum + thumbPicture(image).length, 0))
+  const movable = Client && !isBroken && cards.length > 0 ? (shownTexts(bodies, allThumbs) ?? shownTexts(bodies, 0)) : undefined
+  const middle = Math.max(0, cards.findIndex(card => card.id === near))
+  let thumbsLeft = movable && shownTexts(bodies, allThumbs) ? allThumbs : 0
+  const [from, to] = movable ? fullRange(movable.map(costOf), middle, thumbsLeft) : [0, 0]
+  // The images the list draws itself, from the nearest card on.
+  const listedThumbs = new Map<string, string>()
+  for (const card of cards.slice(from, to).toSorted((a, b) => Math.abs(cards.indexOf(a) - middle) - Math.abs(cards.indexOf(b) - middle)))
+    for (const image of imagesOf([bodyOf(card)])) {
+      const source = thumbPicture(image)
+      if (source.length > thumbsLeft) break
+      thumbsLeft -= source.length
+      listedThumbs.set(image.file, source)
+    }
+  // In fewer words where they would not fit in one line.
+  const tagsOf = (card: Card) => {
+    const run = elsewhere.get(card.id)
+    const texts = (isShort: boolean) => [
+      { of: 'session', text: run && `↗ ${cut(nameOf(run), isShort ? 14 : 30)}`, color: 'success' },
+      { of: 'parts', text: card.parts && `❐ ${card.parts.length} cards${isShort ? '' : ' combined'}`, color: COMBINED },
+      { of: 'words', text: waiting.has(card.id) ? '✦ Adjusting…' : card.original !== undefined && (isShort ? '✦ AI' : '✦ Enhanced with AI'), color: 'claude' },
+      { of: 'done', text: isDone(card) && DONE, color: 'success' },
+      { of: 'fold', text: isShort ? folds.get(card.id)?.short : folds.get(card.id)?.label, color: '' }, // in the app's gray
+    ].flatMap(({ text, ...tag }) => (text ? { ...tag, text } : []))
+    const isWide = (tags: { text: string }[]) => tagsRoom(tags) > bodyColumns - BESIDE
+    if (!isWide(texts(false))) return texts(false)
+    const tags = texts(true)
+    return isWide(tags) ? tags.map(tag => (tag.of === 'fold' ? { ...tag, text: tag.text[0]! } : tag)) : tags
+  }
+  // Too many to go beside the buttons.
+  const isTagged = (card: Card) => tagsRoom(tagsOf(card)) > Math.max(0, bodyColumns - BESIDE - BUTTONS)
+  // What is drawn of a card, part by part.
+  const drawnParts = (card: Card, text: string) =>
+    partsOf(card, text).map((part, at, all) => ({ ...cardText(part, bodyColumns), thumbs: thumbRows(imagesOfPart(card, at, all.length), bodyColumns) }))
+  const listed = movable?.map((text, at) => {
+    const card = cards[at]!
+    const parts = drawnParts(bodies[at]!, text)
+    // The buttons, tags that have a line of their own, and a line between two parts.
+    const more = ENDS.row + ENDS.gap + (isTagged(card) ? 1 + ENDS.gap : 0) + parts.length - 1
+    const none = Array<number>(FONTS.length)
+    return {
+      id: card.id,
+      tags: tagsOf(card).map(({ text, color }) => ({ text, color, fill: TINTS[color]! })),
+      section: sectionOf(card),
+      ...(elsewhere.has(card.id) && !running.has(card.id) && { isSteady: true }),
+      isTagged: isTagged(card),
+      parts: at >= from && at < to && card !== edited ? parts.map(part => ({ text: part.text, thumbs: part.thumbs.map(row => row.map(({ file }) => listedThumbs.get(file) ?? null)) })) : null,
+      icon: (card.original === undefined ? 0 : 1) + (waiting.has(card.id) ? 2 : 0),
+      isAdding: adding.has(card.id),
+      isLit: card === edited || !!picks?.includes(card.id),
+      ...(picks && { pick: picks.indexOf(card.id) + 1 }),
+      lines: card === edited ? none.fill(more - parts.length + 1 + rows + FIELD) : parts
+        .map(part => part.lines.map(lines => lines + part.thumbs.length * THUMB.height))
+        .reduce((sum, lines) => sum.map((all, font) => all + lines[font]!), none.fill(more)),
+    }
+  })
+
+  // Over the moving list (cards.tsx), which draws the outline and handle, and with a color also the rest: then this one is
+  // there unseen, to be pressed and selected.
+  const endButtons = [
+    named(
+      'Cancel',
+      snug(
+        <Button key="cancel" plain label="Cancel" onPress={() => enqueue(() => endEdit($))}>
+          {icon('close') ?? '✕'}
+        </Button>,
+      ),
+      { right: 4.8 },
+    ),
+    named('Save', <Button key="save" label="Save" onPress={() => change(edit?.text ?? '')}>{Svg ? '✓' : 'Save'}</Button>, { right: 10.1 }),
+  ]
+  // The cards that are neither running nor done have a heading only below running ones.
+  const heads = ['Running', cards.some(card => sectionOf(card) === 0) ? 'To do' : '', 'Done']
+  const headOf = (at: number, left = 0) => {
+    const section = sectionOf(cards[at]!)
+    return (
+      heads[section] !== '' &&
+      (at === 0 || sectionOf(cards[at - 1]!) !== section) && (
+        <Box key={`head-${section}`} flexDirection="row" flexShrink={0} height={HEAD} marginLeft={left} alignItems="center" gap={1}>
+          <Text size="footnote" color={section === 0 ? 'success' : undefined} dimColor={section !== 0}>{heads[section]}</Text>
+          <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : SOFT} />
+        </Box>
+      )
+    )
+  }
+  // The app draws only so much text, so a list with more than that ends with a line that says how many are missing.
+  let drawnText = 0
+  const textIn = (card: Card) => JSON.stringify(card.text).length + (cards.length < NAMED_MAX ? 300 + tagsCost(card) : 60 + tagsCost(card) / 3) + imagesOf([card]).length * 150
+  const plainCards = listed ? [] : cards.filter(card => (drawnText += textIn(bodyOf(card))) < DRAWN_MAX)
+  const cardRow = (card: Card, text = bodyOf(card).text, isListed = false, color?: string) => {
+    const id = card.id.toString(36) // short, since the app counts it with what it draws
+    const tags = tagsOf(card)
+    const textOf = (of: string) => tags.find(tag => tag.of === of)?.text
+    const words = textOf('words')
+    const run = elsewhere.get(card.id)
+    const fold = folds.get(card.id)
+    // A name goes past its tag and the ones after it, or above it where the pane would cut it.
+    const pastTags = (of: string, name: string) => {
+      const at = tags.findIndex(tag => tag.of === of)
+      const left = tagsRoom(tags.slice(at)) + 1.5
+      return HANDLE + tagsRoom(tags.slice(0, at)) + left + name.length + 3 > bodyColumns ? { left: 0, top: -2.4, bottom: 1, width: name.length + 4 /* the app cuts it at the tag's own */ } : { left }
+    }
+    // Plain letters in very long lists, which would have more parts than the app draws.
+    const isMany = cards.length > MOVABLE_MAX
+    const isNamed = cards.length < NAMED_MAX || color !== undefined // names are most of what a card costs, and those around the pointer have a color
+    const use = snug(
+      <Button key={`use-${id}`} plain label="Use" onPress={() => useCard($, card)}>
+        {isMany ? <Text>⤓</Text> : (icon(color ? undefined : 'use') ?? 'Use')}
+      </Button>,
+      isMany,
+    )
+    // Always from the person's own text, so a second try does not start from the first one.
+    const adjustName = card.original === undefined ? 'Adjust with AI' : 'Adjust again'
+    const improve = snug(
+      <Button key={`adjust-${id}`} plain label={adjustName} onPress={() => adjustCard($, cardsKey, { ...card, text: card.original ?? card.text })}>
+        {icon(color ? undefined : card.original === undefined ? 'adjust' : 'again', waiting.has(card.id), GRAY) ?? 'AI'}
+      </Button>,
+    )
+    const remove = snug(
+      <Button key={`delete-${id}`} plain label="Delete card" onPress={() => enqueue(() => removeCard($, cardsKey, card))}>
+        {isMany ? <Text dimColor>✕</Text> : (icon(color ? undefined : 'close', false, GRAY) ?? '✕')}
+      </Button>,
+      isMany,
+    )
+    const pencil = snug(
+      // Another button once it was pressed: the app gives the new field the cursor only if nothing else in the panel has it.
+      <Button key={`${card === edited ? 'edited' : 'edit'}-${id}`} plain label="Edit" onPress={() => startEdit($, cardsKey, card)}>
+        {icon(color ? undefined : 'edit', false, GRAY) ?? 'Edit'}
+      </Button>,
+    )
+    const image = snug(
+      <Button key={`image-${id}`} plain label="Add image" onPress={() => void addImages($, cardsKey, card.id)}>
+        {icon(color ? undefined : 'image', adding.has(card.id), GRAY)}
+      </Button>,
+    )
+    const thumbsOf = (images: Picture[][]) => images.map((row, at) => (
+      <Box flexDirection="row" height={THUMB.height} alignItems="flex-end" gap={0}>
+        {row.map((one, column) => {
+          // The names go above all the images, and past the tag, to cover none of those buttons.
+          const left = words ? Math.max(0, 20 - column * THUMB.width) : 0
+          const above = (height: number) => ({ left, top: -2.4 - at * THUMB.height, bottom: height + at * THUMB.height })
+          return thumb(one, above, () => removeImage($, cardsKey, card.id, one.file), color !== undefined && listedThumbs.has(one.file))
+        })}
+      </Box>
+    ))
+    const pill = (of: string, tagColor: string) => (
+      // The font leaves more room over its letters than below, so the text goes up a pixel. Same in cards.tsx.
+      <Box height={1} paddingX={TAG_SIDES} paddingTop={0} paddingBottom={0.1} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor={color ?? TINTS[tagColor]}>
+        <Text size="footnote" color={color ?? (tagColor || undefined)} dimColor={!color && !tagColor}>{textOf(of) ?? ''}</Text>
+      </Box>
+    )
+    const tagButton = (key: string, label: string, content: JSX.Element, onPress: () => unknown) => (
+      <Button key={`${key}-${id}`} plain label={label} onPress={() => enqueue(async () => void (await onPress()))}>
+        {content}
+      </Button>
+    )
+    const mark = pill('words', 'claude')
+    const back = tagButton('original', 'Back to my text', mark, () => restoreCard($, cardsKey, card.id))
+    const split = tagButton('split', 'Split again', pill('parts', COMBINED), () => separateCard($, cardsKey, card.id))
+    const done = tagButton('done', 'Not done yet', pill('done', 'success'), () => markDone($, cardsKey, [card.id], false))
+    // Only a session of the app has a link to go to.
+    const canGo = /^local_[\w-]+$/.test(run?.host ?? '')
+    const goName = run ? `${canGo ? 'Go to ' : ''}${cut(nameOf(run), Math.min(36, Math.max(8, Math.floor(bodyColumns) - 12)))}` : ''
+    const go = run && (canGo ? tagButton('session', goName, pill('session', 'success'), () => openSession($, run.host!)) : pill('session', 'success'))
+    const tag = tags.length > 0 && (
+      <Box flexDirection="row" height={1} alignItems="center" gap={TAG_GAP}>
+        {go && (isNamed ? named(goName, go, pastTags('session', goName), `session-${id}`) : go)}
+        {card.parts && (isNamed ? named('Split again', split, pastTags('parts', 'Split again'), `split-${id}`) : split)}
+        {words &&
+          (waiting.has(card.id) ? (
+            mark
+          ) : isNamed ? (
+            named('Back to my text', back, pastTags('words', 'Back to my text'), `original-${id}`)
+          ) : (
+            back
+          ))}
+        {isDone(card) && (isNamed ? named('Not done yet', done, pastTags('done', 'Not done yet'), `done-${id}`) : done)}
+        {fold &&
+          tagButton('fold', fold.isFolded ? 'Show all' : 'Show less', pill('fold', ''), () => {
+            if (!unfolded.delete(card.id)) unfolded.add(card.id)
+            $.ui.invalidate('ui.render')
+          })}
+      </Box>
+    )
+    const body = drawnParts(bodyOf(card), text).flatMap((part, at) => [
+      at > 0 && (
+        <Box flexDirection="row" height={1} alignItems="center">
+          <Box flexGrow={1} height={0.05} backgroundColor={color ?? SOFT} />
+        </Box>
+      ),
+      part.text !== '' && <Text color={color} dimColor={!color && isDone(card)}>{part.text}</Text>,
+      Svg && thumbsOf(part.thumbs),
+    ])
+    // Over the whole card while cards are selected.
+    const place = picks && picks.indexOf(card.id) + 1
+    const pick = picks && (
+      <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="row">
+        <Button
+          key={`pick-${id}`}
+          plain
+          label={place ? 'Take out' : 'Select'}
+          onPress={() => setPicks(place ? picks.filter(one => one !== card.id) : [...picks, card.id])}
+        >
+          <Box width={bodyColumns - BESIDE} borderStyle="single" borderColor={CLEAR} />
+        </Button>
+      </Box>
+    )
+    // Some are left out of very long lists: with them they would be more than the app draws, and lose cards.
+    const buttons = [
+      !isMany && (
+        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+          {isNamed ? named('Edit', pencil, { right: 4.8 }, `edit-${id}`) : pencil}
+        </Box>
+      ),
+      !isMany && (
+        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+          {isNamed ? named(adjustName, improve, { right: 10.1 }, `adjust-${id}`) : improve}
+        </Box>
+      ),
+      !isMany && Svg && (
+        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+          {isNamed ? named('Add image', image, { right: 15.4 }, `image-${id}`) : image}
+        </Box>
+      ),
+      <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+        {isNamed ? named('Delete', remove, { right: 20.7 }, `delete-${id}`) : remove}
+      </Box>,
+      <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+        {isNamed ? named('Use', use, { right: 26 }, `use-${id}`) : use}
+      </Box>,
+    ]
+    const light = !color && Svg && isRunning(card) && (
+      <Box position="absolute" right={LIGHT_PLACE.right} top={LIGHT_PLACE.top}>
+        <Svg source={running.has(card.id) ? LIGHT_PICTURE : STEADY_PICTURE} alt="Running" {...LIGHT} />
+      </Box>
+    )
+    const mine = !isTagged(card)
+    return (
+      <Box
+        key={`card-${id}`}
+        flexDirection="column"
+        gap={2 * ENDS.gap}
+        borderStyle="single"
+        borderColor={isListed ? CLEAR : card === edited || place ? 'claude' : isRunning(card) ? RUN.edge : SOFT}
+        backgroundColor={isListed || isDone(card) ? CLEAR : isRunning(card) ? RUN.fill : FILL}
+        paddingLeft={isListed ? 0 : PAD}
+        paddingRight={PAD}
+        paddingTop={PAD}
+        paddingBottom={PAD / 2}
+      >
+        {!mine && tag}
+        {card === edited ? entryField : <Box {...(isListed && { width: bodyColumns - BESIDE })} paddingRight={SIDE} flexDirection="column" gap={0}>{body}</Box>}
+        {!Svg && card.images?.length ? <Text dimColor>{`Images: ${card.images.length}`}</Text> : null}
+        <Box flexDirection="row" alignItems="center" height={ENDS.row} gap={0} {...(isListed && { width: bodyColumns - BESIDE })}>
+          {mine && tag}
+          <Box flexGrow={1} />
+          {picks ? (
+            !color && (
+              <Box flexShrink={0} width={4.3} justifyContent="center">
+                <Box width={3} height={1.2} padding={0} alignItems="center" justifyContent="center" borderStyle="round" borderColor={place ? 'claude' : 'promptBorder'}>
+                  <Text color="claude">{place || ' '}</Text>
+                </Box>
+              </Box>
+            )
+          ) : (
+            <Box flexDirection="row" flexShrink={0} gap={1}>
+              {card === edited ? endButtons : buttons}
+            </Box>
+          )}
+        </Box>
+        {light}
+        {pick}
+      </Box>
+    )
+  }
+
+  const top = (
+    <Box flexDirection="column" gap={TOP_GAP} width={bodyColumns}>
+      {topRow($, e, view, bodyColumns, { project: cardsKey.split('/').pop()!, right: [undo, clear, openEntry, combine, openArchive, adjust] })}
+      {(!!picks || hasEntry) && (
+        <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
+          <Box flexDirection="column" width={entryWidth(bodyColumns)}>
+            {picks ? (
+              <Box height={PICK_ROW} alignItems="center">
+                <Text>{picks.length === 0 ? 'Click the cards to combine, in the order you want' : `${picks.length} selected`}</Text>
+              </Box>
+            ) : (
+              entryField
+            )}
+          </Box>
+          {Svg && (
+            <Box flexShrink={0} width={4.1} alignItems="center">
+              {named(
+                picks ? 'Cancel' : 'Add image',
+                snug(
+                  picks ? (
+                    <Button key="cancel" plain label="Cancel" onPress={() => setPicks()}>
+                      {icon('close') ?? '✕'}
+                    </Button>
+                  ) : (
+                    <Button key="image" plain label="Add image" onPress={() => void addImages($, cardsKey, 'new')}>
+                      {icon('image', adding.has('new'))}
+                    </Button>
+                  ),
+                ),
+                { right: 4.8 },
+              )}
+            </Box>
+          )}
+          <Box flexShrink={0} width={5} alignItems="center">
+            {named(
+              picks ? 'Combine' : 'Add',
+              picks ? (
+                <Button key="join" label="Combine" onPress={combinePicks}>
+                  {Svg ? '✓' : 'Combine'}
+                </Button>
+              ) : (
+                <Button key="add" label="Add" onPress={() => add(entry ?? '')}>
+                  {Svg ? '✓' : 'Add'}
+                </Button>
+              ),
+              { right: 10.1 },
+            )}
+          </Box>
+        </Box>
+      )}
+      {entryThumbs}
+    </Box>
+  )
+  return (
+    // The space at the top and the bottom is for the buttons' names: the pane would cut them there, or scroll for them.
+    <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
+      {top}
+      {cards.length === 0 && <Text dimColor size="footnote">Save your ideas and tasks here. The Use button on a card puts it into the message box.</Text>}
+      {Client && listed ? (
+        <Box flexDirection="column">
+          {/* As high as the app's own cards, by which the list finds the font. */}
+          <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="column">
+            <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads: heads.map(head => head !== ''), head: HEAD, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
+          </Box>
+          <Box flexDirection="column" marginLeft={HANDLE} gap={1}>
+            {cards.flatMap((card, at) => [headOf(at, -HANDLE), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}
+            {/* The app only lays a box over an earlier floating one if it holds one itself. */}
+            <Box position="absolute" />
+          </Box>
+        </Box>
+      ) : (
+        plainCards.flatMap((card, at) => [headOf(at), cardRow(card)])
+      )}
+      {!listed && plainCards.length < cards.length && (
+        <Text dimColor>{plural(cards.length - plainCards.length, 'more card')}, shown once there are fewer</Text>
+      )}
+    </Box>
+  )
+}
+
+const hear = async ($: EngineInterface, e: any, next: any) => {
+  const asked = e.data as { font?: number; near?: number; move?: number; before?: number | null }
+  const { key: cardsKey } = await read($, deck)
+  if (asked.font !== undefined && asked.font !== font) {
+    font = asked.font
+    cardText.forget()
+    firstLines.forget()
+    $.ui.invalidate('ui.render')
+    await $.store.set('font', font)
+  }
+  if (asked.near !== undefined) {
+    near = asked.near
+    $.ui.invalidate('ui.render')
+  }
+  if (asked.move !== undefined) {
+    const { move, before = null } = asked
+    await enqueue(async () => void (await moveCard($, cardsKey, move, before)))
+    edits += 1
+    $.ui.invalidate('ui.render')
+  }
+  return next(e)
+}
+
+// Once more for the game overlay: see overlay.ts.
+const drawOver = async ($: EngineInterface, look: Look) => {
+  for (const said of take($, look)) void hear($, said, none).catch(() => undefined)
+  if (look.isOpen) await send($, look, { Pane: await draw($, eventOf('Pane', look, { 'cards.tsx': list }), none), AbovePrompt: await draw($, eventOf('AbovePrompt', look), none) })
+}
+
 export const register: Register = (on, options) => {
   setting.isLast = options.newCards === 'At the bottom'
   setting.isShort = options.longCards === 'Two lines'
@@ -1196,7 +1981,7 @@ export const register: Register = (on, options) => {
   // The light on a used card: on from when Claude gets to the message until that reply ends. A message sent during a reply
   // is taken in at its next step, or starts the next one.
   on('prompt.submit', async ($, e, next) => {
-    const ids = [...used].filter(([, text]) => NOT_TYPED.every(kind => kind !== e.origin.kind) && isIn(text, e.text)).map(([id]) => id)
+    const ids = [...used].filter(([, text]) => ('asUser' in e.origin || !NOT_TYPED.includes(e.origin.kind)) && isIn(text, e.text)).map(([id]) => id)
     for (const id of ids) sent.set(id, { text: used.get(id)!, ...(e.turnId !== undefined && { over: e.turnId }) })
     if (ids.length > 0) {
       used.clear()
@@ -1259,782 +2044,15 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('ui.message', async ($, e, next) => {
-    const asked = e.data as { font?: number; near?: number; move?: number; before?: number | null }
-    const { key: cardsKey } = await read($, deck)
-    if (asked.font !== undefined && asked.font !== font) {
-      font = asked.font
-      cardText.forget()
-      firstLines.forget()
-      $.ui.invalidate('ui.render')
-      await $.store.set('font', font)
-    }
-    if (asked.near !== undefined) {
-      near = asked.near
-      $.ui.invalidate('ui.render')
-    }
-    if (asked.move !== undefined) {
-      const { move, before = null } = asked
-      await enqueue(async () => void (await moveCard($, cardsKey, move, before)))
-      edits += 1
-      $.ui.invalidate('ui.render')
-    }
-    return next(e)
-  })
+  on('ui.message', hear)
 
   share(on)
+  on('state.set', { plugin: 'game-overlay', key: 'look' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    $.clock.after(0, () => inTurn(e.value, () => drawOver($, e.value)))
+    return set
+  })
 
   const places: unknown[] = [{ component: 'AbovePrompt' }, { component: 'Pane', requestId: PANEL, plugin: '*' }]
-  for (const place of places) on('ui.render', place as { component: ['AbovePrompt', 'Pane'] }, async ($, e, next) => {
-    const view = await look($)
-    if (e.component === 'Pane' && view.now?.name !== SELF) {
-      leavePane()
-      return next(e)
-    }
-    const { key: cardsKey, cards: stored, steps, archive } = await read($, deck)
-    if (('hasSurvey' in e.props && e.props.hasSurvey) || cardsKey === '') return next(e)
-    if (e.component === 'AbovePrompt' && !(await isAway($, e.surface))) return next(e)
-
-    const table = $.ui.resolve(e)
-    const { Box, Button, Input, Text } = table
-    const Client = 'Client' in table ? table.Client : undefined
-    const Svg = 'Svg' in table ? table.Svg : undefined
-    // What a button holds: its picture, or its label where there are none. As big as the light under the pointer, in pixels,
-    // so that is the same on all of them in every font.
-    const icon = (name?: keyof typeof ICONS, isDim?: boolean, colors?: [string, string]) =>
-      Svg && <Svg source={name ? picture(name, isDim, colors).replace('0 0 24 24', '-9 -9 42 42') : BLANK} alt="" width={28} height={28} />
-    // The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button.
-    const snug = (button: JSX.Element, isPlain = false) =>
-      Svg && !isPlain ? (
-        <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR}>
-          {button}
-        </Box>
-      ) : (
-        button
-      )
-    // Its name, shown while the pointer is on it, in a box that looks like the app's own. The app's own is no use here: it
-    // stays open, or another one opens, when what is drawn changes under it. `beside` puts it past the buttons next to it.
-    const named = (name: string, button: JSX.Element | undefined, beside: ({ left: number } | { right: number }) & { top?: number; bottom?: number; width?: number }, key = name) => {
-      const scope = `name-${key}`
-      return Svg ? (
-        <Box key={scope} marginY={-0.4} hover={{ backgroundColor: CLEAR, scope } /* a group needs a style to light */}>
-          {button}
-          <Box position="absolute" top={-1} bottom={-1} {...beside} alignItems="center" display="none" hover={{ display: 'flex', scope }}>
-            {/* Two dark edges for a shadow. */}
-            <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
-              <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
-                <Text>{name.replaceAll(' ', '\u00a0') /* so it stays on one line */}</Text>
-              </Box>
-            </Box>
-          </Box>
-        </Box>
-      ) : (
-        button
-      )
-    }
-    if (e.component === 'AbovePrompt')
-      return (
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          <Text bold>Cards</Text>
-          <Text dimColor>· {cardsKey.split('/').pop()}</Text>
-          <Box flexGrow={1} />
-          {named(
-            'Open',
-            snug(
-              <Button
-                key="open"
-                plain
-                label="Open"
-                onPress={async () => {
-                  if (!(await showCards($))) $.ui.toast('The cards found no room beside the chat')
-                }}
-              >
-                {icon('big') ?? 'Open'}
-              </Button>,
-            ),
-            { right: 4.8 },
-          )}
-        </Box>
-      )
-
-    const { isFocused } = e.props
-    const bodyColumns = e.props.bodyColumns - GUTTER
-    const isTheirs = (card: Card) => Number(!running.has(card.id)) // below the ones this session works on
-    const cards = stored.toSorted((a, b) => sectionOf(a) - sectionOf(b) || isTheirs(a) - isTheirs(b))
-    const adjusts = await read($, isAdjusting)
-    const add = async (typed: string) => {
-      let card: Card | undefined
-      await enqueue(async () => {
-        entryOpen = false
-        card = await addCard($, cardsKey, typed)
-        if (!card) entryOpen = true
-      })
-      // Not in the queue, so nothing else waits for the answer.
-      if (card && card.text !== '' && adjusts) await adjustCard($, cardsKey, card)
-    }
-    const newRoom = cards.length > 0 ? 5.6 : 0
-    const clearRoom = cards.some(isDone) ? 5.6 : 0
-    const undoRoom = (steps.length > 0 ? 5.6 : 0) + clearRoom + newRoom // before the buttons that are always there
-    const canCombine = cards.length > 1 && cards.length <= MOVABLE_MAX
-    const combineRoom = canCombine ? 5.6 : 0
-    const setPicks = (ids?: number[]) => {
-      picked = ids && { cardsKey, ids }
-      $.ui.invalidate('ui.render')
-    }
-    const adjust = named(
-      `Adjust with AI: ${adjusts ? 'on' : 'off'}`,
-      snug(
-        <Button
-          key="adjust"
-          plain
-          label={`Adjust with AI: ${adjusts ? 'on' : 'off'}`}
-          onPress={() => setAdjusting($, !adjusts)}
-        >
-          {icon('adjust', false, adjusts ? ORANGE : GRAY)}
-        </Button>,
-      ),
-      { right: undoRoom + combineRoom + 5.6 + 4.8 },
-    )
-    const undo =
-      steps.length > 0 &&
-      named(
-        'Undo',
-        snug(
-          <Button key="undo" plain label="Undo" onPress={() => enqueue(async () => void (await undoStep($, cardsKey)))}>
-            {icon('undo')}
-          </Button>,
-        ),
-        { right: 4.8 },
-      )
-    const isArchive = archiveAt === view.pick.at
-    const showArchive = (isOpen: boolean) => {
-      leavePane()
-      picked = undefined
-      isEmptying = false
-      archiveAt = isOpen ? view.pick.at : undefined
-      $.ui.invalidate('ui.render')
-    }
-    // Always there, so nothing moves when the first card gets into it.
-    const openArchive = named(
-      isArchive ? 'Back to the cards' : 'Archive',
-      snug(
-        <Button key="archive" plain label={isArchive ? 'Back to the cards' : 'Archive'} onPress={() => showArchive(!isArchive)}>
-          {icon('archive', archive.length === 0 && !isArchive, isArchive ? ORANGE : undefined) ?? 'Archive'}
-        </Button>,
-      ),
-      { right: isArchive ? (archive.length > 0 ? 5.6 : 0) + 4.8 : undoRoom + combineRoom + 4.8 },
-    )
-    if (isArchive) {
-      const ask = (isAsking: boolean) => {
-        isEmptying = isAsking
-        $.ui.invalidate('ui.render')
-      }
-      const remove = (ids: number[]) =>
-        enqueue(async () => {
-          isEmptying = false
-          await deleteArchived($, cardsKey, ids)
-        })
-      const empty =
-        archive.length > 0 &&
-        named(
-          'Empty archive',
-          snug(
-            <Button key="empty" plain label="Empty archive" onPress={() => ask(!isEmptying)}>
-              {icon('clear', false, isEmptying ? ORANGE : undefined) ?? 'Empty'}
-            </Button>,
-          ),
-          { right: 4.8 },
-        )
-      let left = ARCHIVE_THUMBS
-      return (
-        <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
-          {topRow($, e, view, bodyColumns, { title: 'Archive', project: cardsKey.split('/').pop()!, right: [empty, openArchive] })}
-          {isEmptying && archive.length > 0 && (
-            <Box flexDirection="row" alignItems="center" gap={1} width={bodyColumns}>
-              <Text>{`Delete ${archive.length === 1 ? 'this card' : `all ${archive.length} cards`} forever?`}</Text>
-              <Box flexGrow={1} />
-              <Button key="empty-no" label="Cancel" onPress={() => ask(false)} />
-              <Button key="empty-yes" variant="primary" label="Delete" onPress={() => remove(archive.map(card => card.id))} />
-            </Box>
-          )}
-          {archive.map(card => {
-            const id = card.id.toString(36)
-            const text = cut(partsOf(card).join('\n').split('\n').slice(0, ARCHIVE_LINES).join('\n'), ARCHIVE_TEXT)
-            const images = imagesOf([card])
-            const pictures = images.slice(0, 3).map(image => thumbPicture(image).replace(/<circle.*$/s, '</svg>')) // without its ✕
-            const hasRoom = !!Svg && (left -= pictures.join('').length) >= 0
-            return (
-              <Box key={`archived-${id}`} flexDirection="column" gap={1} width={bodyColumns} borderStyle="single" borderColor={SOFT} backgroundColor={FILL} paddingX={PAD} paddingY={PAD}>
-                {text !== '' && <Text>{text}</Text>}
-                {hasRoom && images.length > 0 && (
-                  <Box flexDirection="row" gap={1}>
-                    {pictures.map(source => <Svg source={source} alt="Image" width={72} height={48} />)}
-                  </Box>
-                )}
-                <Box flexDirection="row" alignItems="center" gap={1}>
-                  {images.length > (hasRoom ? 3 : 0) && <Text dimColor size="footnote">{plural(images.length, 'image')}</Text>}
-                  <Box flexGrow={1} />
-                  <Button key={`gone-${id}`} plain dimColor label="Delete forever" onPress={() => remove([card.id])} />
-                  <Button key={`restore-${id}`} label="Restore" onPress={() => enqueue(() => restoreArchived($, cardsKey, card.id))} />
-                </Box>
-              </Box>
-            )
-          })}
-          <Text dimColor size="footnote">
-            {archive.length === 0 ? 'Cards you delete land here, so you can bring them back.' : `The last ${ARCHIVE_MAX} deleted cards stay here.`}
-          </Text>
-        </Box>
-      )
-    }
-    const framed = (field: JSX.Element) => (
-      <Box flexDirection="column" overflow="hidden" borderStyle="single" borderColor="promptBorder" padding={0} backgroundColor="userMessageBackground">
-        {/* On the color the strips below are made for. */}
-        <Box flexDirection="column" paddingY={FIELD_PAD} backgroundColor="rgba(137,137,137,0.106)">
-          {field}
-        </Box>
-        {/* The page's color under two films: together the field's color, exact in dark mode, a shade off in light. */}
-        {COVERS.map(place => (
-          <Box position="absolute" backgroundColor="userMessageBackground" {...place}>
-            <Box flexGrow={1} backgroundColor="promptBorderShimmer">
-              <Box flexGrow={1} backgroundColor="rgba(255,255,255,0.0625)" />
-            </Box>
-          </Box>
-        ))}
-      </Box>
-    )
-    const picks = picked?.cardsKey === cardsKey ? picked.ids.filter(id => cards.some(card => card.id === id)) : undefined
-    const edited = picks ? undefined : edit?.cardsKey === cardsKey ? cards.find(card => card.id === edit!.id) : undefined
-    const hasEntry = !picks && !edited && (cards.length === 0 || (entryOpen ?? (!!entry || entryImages.length > 0)))
-    const fieldKey = edited ? `edit-${edited.id}` : hasEntry ? 'card' : 'none'
-    if (fieldKey !== drawnField) {
-      drawnField = fieldKey
-      shown.room = 0
-      entryValue = entry
-      if (edit) edit.value = edit.text
-    }
-    const fieldText = () => (edited ? edit?.text : entry) ?? ''
-    const rest = edited?.text.slice(FIELD_MAX) ?? '' // what the field cannot show is kept
-    const change = (typed: string) => enqueue(() => changeCard($, typed))
-    const room = (edited ? bodyColumns - BESIDE : entryWidth(bodyColumns)) - SIDES
-    const rows = picks ? 1 : fieldText() && shown.room === room ? shown.rows : entryRows(fieldText(), room)
-    askedRows = rows
-    const fieldRows = Math.min(MAX_ROWS, rows + SPARE)
-    const input = (
-      <Input
-        key={fieldKey}
-        rows={fieldRows}
-        value={edited ? (isFocused === false ? edit!.text : edit!.value)?.slice(0, FIELD_MAX) : isFocused === false ? entry : entryValue}
-        placeholder={edited ? 'Card text' : 'New card'}
-        autoFocus={(!!edited || entryOpen === true) || undefined}
-        onInput={value => {
-          const wanted = growRows(fieldText(), value + rest, room)
-          const isGrown = wanted !== askedRows
-          askedRows = wanted
-          const isRedrawn = isGrown || (edited ? edit?.value : entryValue) !== undefined || isFocused === false
-          if (edited) {
-            if (edit?.id !== edited.id) return // came late
-            edit.text = value + rest
-            edit.value = undefined
-          } else {
-            entry = value
-            entryValue = undefined
-            entryOpen = true // also once it is empty
-          }
-          if (isRedrawn) $.ui.invalidate('ui.render')
-        }}
-        onSubmit={edited ? value => change(value + rest) : add}
-      />
-    )
-    const entryField = framed(
-      <Box flexDirection="column" height={rows + INSIDE} overflow="hidden">
-        <Box flexDirection="column" flexShrink={0}>
-          {input}
-        </Box>
-      </Box>,
-    )
-
-    // Lies over a part of a picture and lights up under the pointer, more than the app's light, which is hard to see there.
-    // A button over a picture, with its own light. The app's light has rounder corners than the picture, or is no circle, so
-    // the button hangs out on all sides and the box around it, as big as what is `under` it, cuts both lights to one shape.
-    const over = (button: { key: string; label: string; onPress: () => unknown }, width: number, height: number, light: number, borderStyle: string, under = BLANK) =>
-      Svg && (
-        <Box flexShrink={0} overflow="hidden" padding={0} borderStyle={borderStyle} borderColor={CLEAR}>
-          <Svg source={under} alt="" width={width} height={height} />
-          <Box position="absolute" left={-2} right={-2} top={-0.8} bottom={-0.8} alignItems="center" justifyContent="center">
-            <Button {...button} plain>
-              <Box hover={{ backgroundColor: `rgba(255,255,255,${light})` }}>
-                <Svg source={BLANK} alt="" width={width + 24} height={height + 24} />
-              </Box>
-            </Button>
-          </Box>
-        </Box>
-      )
-    // An image with its ✕. `above` places the names of the two buttons, over a height of so many lines.
-    const thumb = (one: Picture, above: (height: number) => { left: number; top: number; bottom: number }, remove: () => Promise<unknown>, isUnseen = false) => {
-      const name = one.file.slice(0, 6)
-      return (
-        <Box flexShrink={0} width={THUMB.width} height={THUMB.height - 0.4} alignItems="center">
-          {/* As wide as the picture, in pixels, so the ✕ is where the picture shows it in every font. */}
-          <Box flexShrink={0}>
-            {named(
-              'Open image',
-              over({ key: `open-${name}`, label: 'Open image', onPress: () => openImage($, one.file) }, 70, 46, 0.12, 'single', isUnseen ? BLANK : thumbPicture(one).replace('0 0 72 48', '1 1 70 46')),
-              above(THUMB.height - 0.4),
-              `open-${name}`,
-            )}
-            <Box position="absolute" right={0} top={0}>
-              {named(
-                'Remove image',
-                over({ key: `remove-${name}`, label: 'Remove image', onPress: () => enqueue(async () => void (await remove())) }, 18, 18, 0.3, 'round'),
-                above(1),
-                `remove-${name}`,
-              )}
-            </Box>
-          </Box>
-        </Box>
-      )
-    }
-    // One row, so the top stays small. The others show up as those are removed.
-    const entryFit = Math.max(1, Math.floor((bodyColumns - 5) / THUMB.width))
-    const entryThumbs = Svg && hasEntry && entryImages.length > 0 && (
-      <Box flexDirection="row" alignItems="center" height={ENTRY_THUMBS} gap={0}>
-        {entryImages.slice(0, entryFit).map(one =>
-          thumb(one, height => ({ left: 0, top: -2.4, bottom: height }), () => removeEntryImage($, cardsKey, one)),
-        )}
-        {entryImages.length > entryFit && <Text dimColor>+{entryImages.length - entryFit}</Text>}
-      </Box>
-    )
-
-    const combine =
-      canCombine &&
-      named(
-        'Combine cards',
-        snug(
-          <Button
-            key="combine"
-            plain
-            label="Combine cards"
-            onPress={async () => {
-              if (edited) await change(edit!.text) // so nothing typed is lost
-              setPicks(picks ? undefined : [])
-            }}
-          >
-            {icon('combine', false, picks && ORANGE) ?? 'Combine'}
-          </Button>,
-        ),
-        { right: undoRoom + 4.8 },
-      )
-    const clear =
-      clearRoom > 0 &&
-      named(
-        'Delete done cards',
-        snug(
-          <Button key="clear" plain label="Delete done cards" onPress={() => enqueue(async () => void (await removeCards($, cardsKey, isDone)))}>
-            {icon('clear') ?? 'Delete done'}
-          </Button>,
-        ),
-        { right: undoRoom - newRoom - clearRoom + 4.8 },
-      )
-    const openEntry =
-      newRoom > 0 &&
-      named(
-        'New card',
-        snug(
-          // Another button once it was pressed, as for editing, so the field gets the cursor.
-          <Button
-            key={hasEntry ? 'new-close' : 'new'}
-            plain
-            label="New card"
-            onPress={async () => {
-              if (edited) await change(edit!.text) // so nothing typed is lost
-              picked = undefined
-              entryOpen = !hasEntry
-              $.ui.invalidate('ui.render')
-            }}
-          >
-            {icon('add', false, hasEntry ? ORANGE : undefined) ?? '+'}
-          </Button>,
-        ),
-        { right: undoRoom - newRoom + 4.8 },
-      )
-    const combinePicks = async () => {
-      if (picks!.length < 2) $.ui.toast('Click at least two cards to combine them')
-      else if (await inQueue(() => combineCards($, cardsKey, picks!))) setPicks()
-    }
-
-    // Long cards that show only their first lines, or could, and what their button says.
-    const folds = new Map(
-      (setting.isShort ? cards : []).flatMap(card => {
-        if (card === edited) return []
-        const linesOf = (text: string) => cardText(text, bodyColumns).lines[font]!
-        const texts = partsOf(card)
-        const count = imagesOf([card]).length
-        if (count === 0 && texts.reduce((sum, text) => sum + linesOf(text), 0) <= FOLDED) return []
-        const joined = texts.join('\n')
-        const more = Math.max(0, linesOf(joined) - FOLDED)
-        const hides = [more > 0 && plural(more, 'more line'), count > 0 && plural(count, 'image')].filter(Boolean).join(' · ') || 'Show all'
-        const isFolded = !unfolded.has(card.id)
-        return [[card.id, { isFolded, label: isFolded ? `▾ ${hides}` : '▴ Show less', short: isFolded ? '▾ more' : '▴ less', text: more > 0 ? firstLines(joined, bodyColumns) : joined }] as const]
-      }),
-    )
-    const bodyOf = (card: Card): Card => {
-      const fold = folds.get(card.id)
-      return fold?.isFolded ? { ...card, text: fold.text, images: undefined, parts: undefined } : card
-    }
-    const bodies = cards.map(bodyOf)
-    const allThumbs = Math.min(THUMBS_MAX, imagesOf(bodies).reduce((sum, image) => sum + thumbPicture(image).length, 0))
-    const movable = Client && !isBroken && cards.length > 0 ? (shownTexts(bodies, allThumbs) ?? shownTexts(bodies, 0)) : undefined
-    const middle = Math.max(0, cards.findIndex(card => card.id === near))
-    let thumbsLeft = movable && shownTexts(bodies, allThumbs) ? allThumbs : 0
-    const [from, to] = movable ? fullRange(movable.map(costOf), middle, thumbsLeft) : [0, 0]
-    // The images the list draws itself, from the nearest card on.
-    const listedThumbs = new Map<string, string>()
-    for (const card of cards.slice(from, to).toSorted((a, b) => Math.abs(cards.indexOf(a) - middle) - Math.abs(cards.indexOf(b) - middle)))
-      for (const image of imagesOf([bodyOf(card)])) {
-        const source = thumbPicture(image)
-        if (source.length > thumbsLeft) break
-        thumbsLeft -= source.length
-        listedThumbs.set(image.file, source)
-      }
-    // In fewer words where they would not fit in one line.
-    const tagsOf = (card: Card) => {
-      const run = elsewhere.get(card.id)
-      const texts = (isShort: boolean) => [
-        { of: 'session', text: run && `↗ ${cut(nameOf(run), isShort ? 14 : 30)}`, color: 'success' },
-        { of: 'parts', text: card.parts && `❐ ${card.parts.length} cards${isShort ? '' : ' combined'}`, color: COMBINED },
-        { of: 'words', text: waiting.has(card.id) ? '✦ Adjusting…' : card.original !== undefined && (isShort ? '✦ AI' : '✦ Enhanced with AI'), color: 'claude' },
-        { of: 'done', text: isDone(card) && DONE, color: 'success' },
-        { of: 'fold', text: isShort ? folds.get(card.id)?.short : folds.get(card.id)?.label, color: '' }, // in the app's gray
-      ].flatMap(({ text, ...tag }) => (text ? { ...tag, text } : []))
-      const isWide = (tags: { text: string }[]) => tagsRoom(tags) > bodyColumns - BESIDE
-      if (!isWide(texts(false))) return texts(false)
-      const tags = texts(true)
-      return isWide(tags) ? tags.map(tag => (tag.of === 'fold' ? { ...tag, text: tag.text[0]! } : tag)) : tags
-    }
-    // Too many to go beside the buttons.
-    const isTagged = (card: Card) => tagsRoom(tagsOf(card)) > Math.max(0, bodyColumns - BESIDE - BUTTONS)
-    // What is drawn of a card, part by part.
-    const drawnParts = (card: Card, text: string) =>
-      partsOf(card, text).map((part, at, all) => ({ ...cardText(part, bodyColumns), thumbs: thumbRows(imagesOfPart(card, at, all.length), bodyColumns) }))
-    const listed = movable?.map((text, at) => {
-      const card = cards[at]!
-      const parts = drawnParts(bodies[at]!, text)
-      // The buttons, tags that have a line of their own, and a line between two parts.
-      const more = ENDS.row + ENDS.gap + (isTagged(card) ? 1 + ENDS.gap : 0) + parts.length - 1
-      const none = Array<number>(FONTS.length)
-      return {
-        id: card.id,
-        tags: tagsOf(card).map(({ text, color }) => ({ text, color, fill: TINTS[color]! })),
-        section: sectionOf(card),
-        ...(elsewhere.has(card.id) && !running.has(card.id) && { isSteady: true }),
-        isTagged: isTagged(card),
-        parts: at >= from && at < to && card !== edited ? parts.map(part => ({ text: part.text, thumbs: part.thumbs.map(row => row.map(({ file }) => listedThumbs.get(file) ?? null)) })) : null,
-        icon: (card.original === undefined ? 0 : 1) + (waiting.has(card.id) ? 2 : 0),
-        isAdding: adding.has(card.id),
-        isLit: card === edited || !!picks?.includes(card.id),
-        ...(picks && { pick: picks.indexOf(card.id) + 1 }),
-        lines: card === edited ? none.fill(more - parts.length + 1 + rows + FIELD) : parts
-          .map(part => part.lines.map(lines => lines + part.thumbs.length * THUMB.height))
-          .reduce((sum, lines) => sum.map((all, font) => all + lines[font]!), none.fill(more)),
-      }
-    })
-
-    // Over the moving list (cards.tsx), which draws the outline and handle, and with a color also the rest: then this one is
-    // there unseen, to be pressed and selected.
-    const endButtons = [
-      named(
-        'Cancel',
-        snug(
-          <Button key="cancel" plain label="Cancel" onPress={() => enqueue(() => endEdit($))}>
-            {icon('close') ?? '✕'}
-          </Button>,
-        ),
-        { right: 4.8 },
-      ),
-      named('Save', <Button key="save" label="Save" onPress={() => change(edit?.text ?? '')}>{Svg ? '✓' : 'Save'}</Button>, { right: 10.1 }),
-    ]
-    // The cards that are neither running nor done have a heading only below running ones.
-    const heads = ['Running', cards.some(card => sectionOf(card) === 0) ? 'To do' : '', 'Done']
-    const headOf = (at: number, left = 0) => {
-      const section = sectionOf(cards[at]!)
-      return (
-        heads[section] !== '' &&
-        (at === 0 || sectionOf(cards[at - 1]!) !== section) && (
-          <Box key={`head-${section}`} flexDirection="row" flexShrink={0} height={HEAD} marginLeft={left} alignItems="center" gap={1}>
-            <Text size="footnote" color={section === 0 ? 'success' : undefined} dimColor={section !== 0}>{heads[section]}</Text>
-            <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : SOFT} />
-          </Box>
-        )
-      )
-    }
-    // The app draws only so much text, so a list with more than that ends with a line that says how many are missing.
-    let drawnText = 0
-    const textIn = (card: Card) => JSON.stringify(card.text).length + (cards.length < NAMED_MAX ? 300 + tagsCost(card) : 60 + tagsCost(card) / 3) + imagesOf([card]).length * 150
-    const plainCards = listed ? [] : cards.filter(card => (drawnText += textIn(bodyOf(card))) < DRAWN_MAX)
-    const cardRow = (card: Card, text = bodyOf(card).text, isListed = false, color?: string) => {
-      const id = card.id.toString(36) // short, since the app counts it with what it draws
-      const tags = tagsOf(card)
-      const textOf = (of: string) => tags.find(tag => tag.of === of)?.text
-      const words = textOf('words')
-      const run = elsewhere.get(card.id)
-      const fold = folds.get(card.id)
-      // A name goes past its tag and the ones after it, or above it where the pane would cut it.
-      const pastTags = (of: string, name: string) => {
-        const at = tags.findIndex(tag => tag.of === of)
-        const left = tagsRoom(tags.slice(at)) + 1.5
-        return HANDLE + tagsRoom(tags.slice(0, at)) + left + name.length + 3 > bodyColumns ? { left: 0, top: -2.4, bottom: 1, width: name.length + 4 /* the app cuts it at the tag's own */ } : { left }
-      }
-      // Plain letters in very long lists, which would have more parts than the app draws.
-      const isMany = cards.length > MOVABLE_MAX
-      const isNamed = cards.length < NAMED_MAX || color !== undefined // names are most of what a card costs, and those around the pointer have a color
-      const use = snug(
-        <Button key={`use-${id}`} plain label="Use" onPress={() => useCard($, card)}>
-          {isMany ? <Text>⤓</Text> : (icon(color ? undefined : 'use') ?? 'Use')}
-        </Button>,
-        isMany,
-      )
-      // Always from the person's own text, so a second try does not start from the first one.
-      const adjustName = card.original === undefined ? 'Adjust with AI' : 'Adjust again'
-      const improve = snug(
-        <Button key={`adjust-${id}`} plain label={adjustName} onPress={() => adjustCard($, cardsKey, { ...card, text: card.original ?? card.text })}>
-          {icon(color ? undefined : card.original === undefined ? 'adjust' : 'again', waiting.has(card.id), GRAY) ?? 'AI'}
-        </Button>,
-      )
-      const remove = snug(
-        <Button key={`delete-${id}`} plain label="Delete card" onPress={() => enqueue(() => removeCard($, cardsKey, card))}>
-          {isMany ? <Text dimColor>✕</Text> : (icon(color ? undefined : 'close', false, GRAY) ?? '✕')}
-        </Button>,
-        isMany,
-      )
-      const pencil = snug(
-        // Another button once it was pressed: the app gives the new field the cursor only if nothing else in the panel has it.
-        <Button key={`${card === edited ? 'edited' : 'edit'}-${id}`} plain label="Edit" onPress={() => startEdit($, cardsKey, card)}>
-          {icon(color ? undefined : 'edit', false, GRAY) ?? 'Edit'}
-        </Button>,
-      )
-      const image = snug(
-        <Button key={`image-${id}`} plain label="Add image" onPress={() => void addImages($, cardsKey, card.id)}>
-          {icon(color ? undefined : 'image', adding.has(card.id), GRAY)}
-        </Button>,
-      )
-      const thumbsOf = (images: Picture[][]) => images.map((row, at) => (
-        <Box flexDirection="row" height={THUMB.height} alignItems="flex-end" gap={0}>
-          {row.map((one, column) => {
-            // The names go above all the images, and past the tag, to cover none of those buttons.
-            const left = words ? Math.max(0, 20 - column * THUMB.width) : 0
-            const above = (height: number) => ({ left, top: -2.4 - at * THUMB.height, bottom: height + at * THUMB.height })
-            return thumb(one, above, () => removeImage($, cardsKey, card.id, one.file), color !== undefined && listedThumbs.has(one.file))
-          })}
-        </Box>
-      ))
-      const pill = (of: string, tagColor: string) => (
-        // The font leaves more room over its letters than below, so the text goes up a pixel. Same in cards.tsx.
-        <Box height={1} paddingX={TAG_SIDES} paddingTop={0} paddingBottom={0.1} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor={color ?? TINTS[tagColor]}>
-          <Text size="footnote" color={color ?? (tagColor || undefined)} dimColor={!color && !tagColor}>{textOf(of) ?? ''}</Text>
-        </Box>
-      )
-      const tagButton = (key: string, label: string, content: JSX.Element, onPress: () => unknown) => (
-        <Button key={`${key}-${id}`} plain label={label} onPress={() => enqueue(async () => void (await onPress()))}>
-          {content}
-        </Button>
-      )
-      const mark = pill('words', 'claude')
-      const back = tagButton('original', 'Back to my text', mark, () => restoreCard($, cardsKey, card.id))
-      const split = tagButton('split', 'Split again', pill('parts', COMBINED), () => separateCard($, cardsKey, card.id))
-      const done = tagButton('done', 'Not done yet', pill('done', 'success'), () => markDone($, cardsKey, [card.id], false))
-      // Only a session of the app has a link to go to.
-      const canGo = /^local_[\w-]+$/.test(run?.host ?? '')
-      const goName = run ? `${canGo ? 'Go to ' : ''}${cut(nameOf(run), Math.min(36, Math.max(8, Math.floor(bodyColumns) - 12)))}` : ''
-      const go = run && (canGo ? tagButton('session', goName, pill('session', 'success'), () => openSession($, run.host!)) : pill('session', 'success'))
-      const tag = tags.length > 0 && (
-        <Box flexDirection="row" height={1} alignItems="center" gap={TAG_GAP}>
-          {go && (isNamed ? named(goName, go, pastTags('session', goName), `session-${id}`) : go)}
-          {card.parts && (isNamed ? named('Split again', split, pastTags('parts', 'Split again'), `split-${id}`) : split)}
-          {words &&
-            (waiting.has(card.id) ? (
-              mark
-            ) : isNamed ? (
-              named('Back to my text', back, pastTags('words', 'Back to my text'), `original-${id}`)
-            ) : (
-              back
-            ))}
-          {isDone(card) && (isNamed ? named('Not done yet', done, pastTags('done', 'Not done yet'), `done-${id}`) : done)}
-          {fold &&
-            tagButton('fold', fold.isFolded ? 'Show all' : 'Show less', pill('fold', ''), () => {
-              if (!unfolded.delete(card.id)) unfolded.add(card.id)
-              $.ui.invalidate('ui.render')
-            })}
-        </Box>
-      )
-      const body = drawnParts(bodyOf(card), text).flatMap((part, at) => [
-        at > 0 && (
-          <Box flexDirection="row" height={1} alignItems="center">
-            <Box flexGrow={1} height={0.05} backgroundColor={color ?? SOFT} />
-          </Box>
-        ),
-        part.text !== '' && <Text color={color} dimColor={!color && isDone(card)}>{part.text}</Text>,
-        Svg && thumbsOf(part.thumbs),
-      ])
-      // Over the whole card while cards are selected.
-      const place = picks && picks.indexOf(card.id) + 1
-      const pick = picks && (
-        <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="row">
-          <Button
-            key={`pick-${id}`}
-            plain
-            label={place ? 'Take out' : 'Select'}
-            onPress={() => setPicks(place ? picks.filter(one => one !== card.id) : [...picks, card.id])}
-          >
-            <Box width={bodyColumns - BESIDE} borderStyle="single" borderColor={CLEAR} />
-          </Button>
-        </Box>
-      )
-      // Some are left out of very long lists: with them they would be more than the app draws, and lose cards.
-      const buttons = [
-        !isMany && (
-          <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
-            {isNamed ? named('Edit', pencil, { right: 4.8 }, `edit-${id}`) : pencil}
-          </Box>
-        ),
-        !isMany && (
-          <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
-            {isNamed ? named(adjustName, improve, { right: 10.1 }, `adjust-${id}`) : improve}
-          </Box>
-        ),
-        !isMany && Svg && (
-          <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
-            {isNamed ? named('Add image', image, { right: 15.4 }, `image-${id}`) : image}
-          </Box>
-        ),
-        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
-          {isNamed ? named('Delete', remove, { right: 20.7 }, `delete-${id}`) : remove}
-        </Box>,
-        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
-          {isNamed ? named('Use', use, { right: 26 }, `use-${id}`) : use}
-        </Box>,
-      ]
-      const light = !color && Svg && isRunning(card) && (
-        <Box position="absolute" right={LIGHT_PLACE.right} top={LIGHT_PLACE.top}>
-          <Svg source={running.has(card.id) ? LIGHT_PICTURE : STEADY_PICTURE} alt="Running" {...LIGHT} />
-        </Box>
-      )
-      const mine = !isTagged(card)
-      return (
-        <Box
-          key={`card-${id}`}
-          flexDirection="column"
-          gap={2 * ENDS.gap}
-          borderStyle="single"
-          borderColor={isListed ? CLEAR : card === edited || place ? 'claude' : isRunning(card) ? RUN.edge : SOFT}
-          backgroundColor={isListed || isDone(card) ? CLEAR : isRunning(card) ? RUN.fill : FILL}
-          paddingLeft={isListed ? 0 : PAD}
-          paddingRight={PAD}
-          paddingTop={PAD}
-          paddingBottom={PAD / 2}
-        >
-          {!mine && tag}
-          {card === edited ? entryField : <Box {...(isListed && { width: bodyColumns - BESIDE })} paddingRight={SIDE} flexDirection="column" gap={0}>{body}</Box>}
-          {!Svg && card.images?.length ? <Text dimColor>{`Images: ${card.images.length}`}</Text> : null}
-          <Box flexDirection="row" alignItems="center" height={ENDS.row} gap={0} {...(isListed && { width: bodyColumns - BESIDE })}>
-            {mine && tag}
-            <Box flexGrow={1} />
-            {picks ? (
-              !color && (
-                <Box flexShrink={0} width={4.3} justifyContent="center">
-                  <Box width={3} height={1.2} padding={0} alignItems="center" justifyContent="center" borderStyle="round" borderColor={place ? 'claude' : 'promptBorder'}>
-                    <Text color="claude">{place || ' '}</Text>
-                  </Box>
-                </Box>
-              )
-            ) : (
-              <Box flexDirection="row" flexShrink={0} gap={1}>
-                {card === edited ? endButtons : buttons}
-              </Box>
-            )}
-          </Box>
-          {light}
-          {pick}
-        </Box>
-      )
-    }
-
-    const top = (
-      <Box flexDirection="column" gap={TOP_GAP} width={bodyColumns}>
-        {topRow($, e, view, bodyColumns, { project: cardsKey.split('/').pop()!, right: [undo, clear, openEntry, combine, openArchive, adjust] })}
-        {(!!picks || hasEntry) && (
-          <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
-            <Box flexDirection="column" width={entryWidth(bodyColumns)}>
-              {picks ? (
-                <Box height={PICK_ROW} alignItems="center">
-                  <Text>{picks.length === 0 ? 'Click the cards to combine, in the order you want' : `${picks.length} selected`}</Text>
-                </Box>
-              ) : (
-                entryField
-              )}
-            </Box>
-            {Svg && (
-              <Box flexShrink={0} width={4.1} alignItems="center">
-                {named(
-                  picks ? 'Cancel' : 'Add image',
-                  snug(
-                    picks ? (
-                      <Button key="cancel" plain label="Cancel" onPress={() => setPicks()}>
-                        {icon('close') ?? '✕'}
-                      </Button>
-                    ) : (
-                      <Button key="image" plain label="Add image" onPress={() => void addImages($, cardsKey, 'new')}>
-                        {icon('image', adding.has('new'))}
-                      </Button>
-                    ),
-                  ),
-                  { right: 4.8 },
-                )}
-              </Box>
-            )}
-            <Box flexShrink={0} width={5} alignItems="center">
-              {named(
-                picks ? 'Combine' : 'Add',
-                picks ? (
-                  <Button key="join" label="Combine" onPress={combinePicks}>
-                    {Svg ? '✓' : 'Combine'}
-                  </Button>
-                ) : (
-                  <Button key="add" label="Add" onPress={() => add(entry ?? '')}>
-                    {Svg ? '✓' : 'Add'}
-                  </Button>
-                ),
-                { right: 10.1 },
-              )}
-            </Box>
-          </Box>
-        )}
-        {entryThumbs}
-      </Box>
-    )
-    return (
-      // The space at the top and the bottom is for the buttons' names: the pane would cut them there, or scroll for them.
-      <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
-        {top}
-        {cards.length === 0 && <Text dimColor size="footnote">Save your ideas and tasks here. The Use button on a card puts it into the message box.</Text>}
-        {Client && listed ? (
-          <Box flexDirection="column">
-            {/* As high as the app's own cards, by which the list finds the font. */}
-            <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="column">
-              <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads: heads.map(head => head !== ''), head: HEAD, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
-            </Box>
-            <Box flexDirection="column" marginLeft={HANDLE} gap={1}>
-              {cards.flatMap((card, at) => [headOf(at, -HANDLE), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}
-              {/* The app only lays a box over an earlier floating one if it holds one itself. */}
-              <Box position="absolute" />
-            </Box>
-          </Box>
-        ) : (
-          plainCards.flatMap((card, at) => [headOf(at), cardRow(card)])
-        )}
-        {!listed && plainCards.length < cards.length && (
-          <Text dimColor>{plural(cards.length - plainCards.length, 'more card')}, shown once there are fewer</Text>
-        )}
-      </Box>
-    )
-  })
+  for (const place of places) on('ui.render', place as { component: ['AbovePrompt', 'Pane'] }, draw)
 }

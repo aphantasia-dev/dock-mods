@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Pad } from '../types'
+import { eventOf, inTurn, none, send, tableOf, take } from './overlay'
+import type { Look } from './overlay'
 import { hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
 
 const EMPTY: Pad = { key: '', text: '', version: 0, edition: 0 }
@@ -173,6 +175,115 @@ const addNote = async ($: EngineInterface, text: string) => {
   return draft === undefined
 }
 
+const drawRow = async ($: EngineInterface, e: any, next: any) => {
+  const { key: shownKey } = await read($, pad)
+  if (e.props.hasSurvey || shownKey === '' || !(await isAway($, e.surface))) return next(e)
+  const table = tableOf(e) ?? $.ui.resolve(e)
+  const { Box, Button, Text } = table
+  const Svg = 'Svg' in table ? table.Svg : undefined
+  const button = (
+    <Button
+      key="open"
+      plain
+      label="Open"
+      onPress={async () => {
+        if (!(await showNotes($))) $.ui.toast('The notes found no room beside the chat')
+      }}
+    >
+      {Svg ? <Svg source={OPEN_PICTURE} alt="" width={28} height={28} /> : 'Open'}
+    </Button>
+  )
+  return (
+    <Box flexDirection="row" alignItems="center" gap={1}>
+      <Text bold>Notes</Text>
+      <Text dimColor>· {shownKey.split('/').pop()}</Text>
+      <Box flexGrow={1} />
+      {Svg ? (
+        <Box key="name-open" marginY={-0.4} hover={{ backgroundColor: CLEAR, scope: 'open' } /* a group needs a style to light */}>
+          {/* The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button. */}
+          <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR}>
+            {button}
+          </Box>
+          {/* Its name, in a box that looks like the app's own, which would stay open when what is drawn changes under it. */}
+          <Box position="absolute" top={-1} bottom={-1} right={4.8} alignItems="center" display="none" hover={{ display: 'flex', scope: 'open' }}>
+            {/* Two dark edges for a shadow. */}
+            <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
+              <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
+                <Text>Open</Text>
+              </Box>
+            </Box>
+          </Box>
+        </Box>
+      ) : (
+        button
+      )}
+    </Box>
+  )
+}
+
+const drawPane = async ($: EngineInterface, e: any, next: any) => {
+  const view = await look($)
+  if (view.now?.name !== SELF) {
+    noted.edition = -1 // opened again, it shows all that was typed
+    return next(e)
+  }
+  const { key: shownKey, text, edition } = await read($, pad)
+  if (shownKey === '') return next(e)
+  const { Box, Input, Text } = tableOf(e) ?? $.ui.resolve(e)
+  // shortcut: what the field cannot show is kept but not editable, split it over several fields if notes get that long.
+  const hidden = text.slice(FIELD_MAX)
+  if (e.props.isFocused === false || noted.edition !== edition) noted = { edition, value: draft ?? text }
+  return (
+    <Box flexDirection="column" gap={1} paddingTop={0.8} paddingLeft={GUTTER}>
+      {topRow(
+        $,
+        e,
+        view,
+        e.props.bodyColumns - GUTTER,
+        {
+          project: shownKey.split('/').pop()!,
+          right: draft === undefined ? <Text dimColor>Saved</Text> : hasFailed ? <Text color="error">Not saved</Text> : <Text dimColor>Saving…</Text>,
+        },
+      )}
+      <Box flexDirection="column" overflow="hidden" borderStyle="single" borderColor="promptBorder" padding={0} backgroundColor="userMessageBackground">
+        {/* On the color the strips below are made for. */}
+        <Box flexDirection="column" paddingY={FIELD_PAD} backgroundColor="rgba(137,137,137,0.106)">
+          <Input
+            key={`text-${edition}`}
+            // As high as the pane, less what is over it.
+            rows={Math.max(5, Math.floor(e.props.scroll.bodyRows) - (view.tabs.length > 1 ? 7 : 5))}
+            value={noted.value.slice(0, FIELD_MAX)}
+            placeholder="Notes for this project"
+            onInput={value => {
+              const wasSaved = draft === undefined
+              draft = value + hidden
+              if (wasSaved) $.ui.invalidate('ui.render')
+            }}
+            onSubmit={async value => {
+              draft = value + hidden
+              await enqueue(() => save($, true))
+            }}
+          />
+        </Box>
+        {/* The page's color under two films: together the field's color, exact in dark mode, a shade off in light. */}
+        {COVERS.map(place => (
+          <Box position="absolute" backgroundColor="userMessageBackground" {...place}>
+            <Box flexGrow={1} backgroundColor="promptBorderShimmer">
+              <Box flexGrow={1} backgroundColor="rgba(255,255,255,0.0625)" />
+            </Box>
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
+// Once more for the game overlay: see overlay.ts.
+const drawOver = async ($: EngineInterface, look: Look) => {
+  take($, look)
+  if (look.isOpen) await send($, look, { Pane: await drawPane($, eventOf('Pane', look), none), AbovePrompt: await drawRow($, eventOf('AbovePrompt', look), none) })
+}
+
 export const register: Register = on => {
   on('command.run', { command: 'notes' }, async ($, e) => {
     if (await isOff($)) return { text: 'Notes is turned off here. To turn it on, click its icon in the toolbar or type:\n/mods notes' }
@@ -204,107 +315,13 @@ export const register: Register = on => {
     return next(e)
   })
   share(on)
-
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const { key: shownKey } = await read($, pad)
-    if (e.props.hasSurvey || shownKey === '' || !(await isAway($, e.surface))) return next(e)
-    const table = $.ui.resolve(e)
-    const { Box, Button, Text } = table
-    const Svg = 'Svg' in table ? table.Svg : undefined
-    const button = (
-      <Button
-        key="open"
-        plain
-        label="Open"
-        onPress={async () => {
-          if (!(await showNotes($))) $.ui.toast('The notes found no room beside the chat')
-        }}
-      >
-        {Svg ? <Svg source={OPEN_PICTURE} alt="" width={28} height={28} /> : 'Open'}
-      </Button>
-    )
-    return (
-      <Box flexDirection="row" alignItems="center" gap={1}>
-        <Text bold>Notes</Text>
-        <Text dimColor>· {shownKey.split('/').pop()}</Text>
-        <Box flexGrow={1} />
-        {Svg ? (
-          <Box key="name-open" marginY={-0.4} hover={{ backgroundColor: CLEAR, scope: 'open' } /* a group needs a style to light */}>
-            {/* The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button. */}
-            <Box flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR}>
-              {button}
-            </Box>
-            {/* Its name, in a box that looks like the app's own, which would stay open when what is drawn changes under it. */}
-            <Box position="absolute" top={-1} bottom={-1} right={4.8} alignItems="center" display="none" hover={{ display: 'flex', scope: 'open' }}>
-              {/* Two dark edges for a shadow. */}
-              <Box flexShrink={0} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
-                <Box borderStyle="round" borderColor="promptBorder" backgroundColor="userMessageBackgroundHover" paddingX={1.2} paddingY={0.7}>
-                  <Text>Open</Text>
-                </Box>
-              </Box>
-            </Box>
-          </Box>
-        ) : (
-          button
-        )}
-      </Box>
-    )
+  on('state.set', { plugin: 'game-overlay', key: 'look' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    $.clock.after(0, () => inTurn(e.value, () => drawOver($, e.value)))
+    return set
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANEL, plugin: '*' } as { component: 'Pane' }, async ($, e, next) => {
-    const view = await look($)
-    if (view.now?.name !== SELF) {
-      noted.edition = -1 // opened again, it shows all that was typed
-      return next(e)
-    }
-    const { key: shownKey, text, edition } = await read($, pad)
-    if (shownKey === '') return next(e)
-    const { Box, Input, Text } = $.ui.resolve(e)
-    // shortcut: what the field cannot show is kept but not editable, split it over several fields if notes get that long.
-    const hidden = text.slice(FIELD_MAX)
-    if (e.props.isFocused === false || noted.edition !== edition) noted = { edition, value: draft ?? text }
-    return (
-      <Box flexDirection="column" gap={1} paddingTop={0.8} paddingLeft={GUTTER}>
-        {topRow(
-          $,
-          e,
-          view,
-          e.props.bodyColumns - GUTTER,
-          {
-            project: shownKey.split('/').pop()!,
-            right: draft === undefined ? <Text dimColor>Saved</Text> : hasFailed ? <Text color="error">Not saved</Text> : <Text dimColor>Saving…</Text>,
-          },
-        )}
-        <Box flexDirection="column" overflow="hidden" borderStyle="single" borderColor="promptBorder" padding={0} backgroundColor="userMessageBackground">
-          {/* On the color the strips below are made for. */}
-          <Box flexDirection="column" paddingY={FIELD_PAD} backgroundColor="rgba(137,137,137,0.106)">
-            <Input
-              key={`text-${edition}`}
-              // As high as the pane, less what is over it.
-              rows={Math.max(5, Math.floor(e.props.scroll.bodyRows) - (view.tabs.length > 1 ? 7 : 5))}
-              value={noted.value.slice(0, FIELD_MAX)}
-              placeholder="Notes for this project"
-              onInput={value => {
-                const wasSaved = draft === undefined
-                draft = value + hidden
-                if (wasSaved) $.ui.invalidate('ui.render')
-              }}
-              onSubmit={async value => {
-                draft = value + hidden
-                await enqueue(() => save($, true))
-              }}
-            />
-          </Box>
-          {/* The page's color under two films: together the field's color, exact in dark mode, a shade off in light. */}
-          {COVERS.map(place => (
-            <Box position="absolute" backgroundColor="userMessageBackground" {...place}>
-              <Box flexGrow={1} backgroundColor="promptBorderShimmer">
-                <Box flexGrow={1} backgroundColor="rgba(255,255,255,0.0625)" />
-              </Box>
-            </Box>
-          ))}
-        </Box>
-      </Box>
-    )
-  })
+  on('ui.render', { component: 'AbovePrompt' }, drawRow)
+
+  on('ui.render', { component: 'Pane', requestId: PANEL, plugin: '*' } as { component: 'Pane' }, drawPane)
 }
