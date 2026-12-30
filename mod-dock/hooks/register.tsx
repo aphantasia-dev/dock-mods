@@ -142,6 +142,8 @@ const checking = new Set<string>()
 const updating = new Set<string>()
 const HOUR_MS = 3_600_000
 const SOON_MS = 300_000 // GitHub itself gives the same answer that long
+const PAUSE_MS = 60_000 // between two checks of one mod by hand
+let isCounting = false
 
 let queue: Promise<unknown> = Promise.resolve()
 // One after the other, apart from the switching itself, which takes a second and always goes by the last choice.
@@ -802,7 +804,24 @@ export const register: Register = (on, options) => {
     const versionRow = () => {
       const isChecking = ids.some(id => checking.has(id))
       const said = note?.of === `update-${at}` && note
-      const again = (label: string) => <Button key="check" label={isChecking ? 'Checking\u2026' : label} onPress={() => lookUp($, ids, 0)} />
+      const since = now - Math.max(...ids.map(id => news.get(id)?.at ?? -PAUSE_MS))
+      const left = since >= 0 && since < PAUSE_MS ? Math.ceil((PAUSE_MS - since) / 1000) : 0
+      const again = (label: string) => {
+        if (!isChecking && left === 0) return <Button key="check" label={label} onPress={() => lookUp($, ids, PAUSE_MS)} />
+        if (left > 0 && !isCounting) {
+          isCounting = true
+          void $.clock.sleep(1000).then(() => {
+            isCounting = false
+            $.ui.invalidate('ui.render')
+          }, () => undefined) // the mod is being unloaded
+        }
+        // A button cannot be switched off, so this looks like one.
+        return (
+          <Box key="waits" borderStyle="single" borderColor={CLEAR} backgroundColor={FILL} paddingX={1.4} paddingY={0.275}>
+            <Text dimColor>{isChecking ? 'Checking\u2026' : `Again in ${left} s`}</Text>
+          </Box>
+        )
+      }
       const hours = Math.floor((now - (known?.at ?? now)) / 3_600_000)
       const when = hours < 1 ? 'just now' : hours === 1 ? '1 hour ago' : hours < 24 ? `${hours} hours ago` : 'more than a day ago'
       const [title, text, button] = !known || known.isFolder

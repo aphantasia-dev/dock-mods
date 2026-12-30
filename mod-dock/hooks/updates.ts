@@ -98,6 +98,7 @@ async function online<T>($: EngineInterface, repo: string | undefined, ref: stri
     throw new Error('No connection to GitHub.')
   })
   if (answer.status === 404) return undefined
+  if (answer.status === 429 || answer.status === 403) throw new Error('GitHub is busy. Try again later.')
   try {
     if (answer.ok) return JSON.parse(answer.text) as T
   } catch {}

@@ -741,7 +741,7 @@ test('an update that fails says so and leaves the version, and can be tried agai
 })
 
 test('a check that finds nothing says why, and a later one goes on', async ($, on) => {
-  const { web, online, ran } = github(on, { 'mod-dock': '1.0.0', clock: '1.0.0', timer: '1.9.0' })
+  const { web, online, ran, clock } = github(on, { 'mod-dock': '1.0.0', clock: '1.0.0', timer: '1.9.0' })
   const ui = await open($, 'clock')
   expect(await shows(ui, 'Not checked for updates yet')).toBeTruthy()
   web.isOffline = true
@@ -749,13 +749,15 @@ test('a check that finds nothing says why, and a later one goes on', async ($, o
   expect(await shows(ui, 'Could not check for updates')).toBeTruthy()
   expect(await shows(ui, 'No connection to GitHub.')).toBeTruthy()
   web.isOffline = false
-  for (const [status, version, problem] of [[404, '1.0.0', /may be private or gone/], [500, '1.0.0', /no proper answer/], [200, '<b>9</b>', /no version number/]] as const) {
+  for (const [status, version, problem] of [[429, '1.0.0', /GitHub is busy/], [404, '1.0.0', /may be private or gone/], [500, '1.0.0', /no proper answer/], [200, '<b>9</b>', /no version number/]] as const) {
     web.status = status
     online.clock = version
+    await clock.advance(60_000)
     await ui.press({ key: 'check' })
     expect(await shows(ui, problem)).toBeTruthy()
   }
   online.clock = '1.0.0'
+  await clock.advance(60_000)
   await ui.press({ key: 'check' })
   expect(await shows(ui, 'Up to date')).toBeTruthy()
   expect(ran).toEqual([])
@@ -796,4 +798,31 @@ test('a mod listed as a part of the same repository is offered, one of another r
   expect(await run($)).toBe('Watch: off\nClock: on\nTimer: off')
   await run($, 'watch')
   expect(ran).toEqual(['install watch@shop --scope local'])
+})
+
+test('after a check the button waits a minute and counts down, for that mod alone', async ($, on) => {
+  const { web, clock } = github(on, { 'mod-dock': '1.0.0', clock: '1.0.0', timer: '2.0.0' })
+  const ui = await open($, 'clock')
+  const keys = async () => (await buttons(ui)).map((one: any) => one.key)
+  await ui.press({ key: 'check' })
+  const count = web.asked.length
+  expect(await shows(ui, 'Again in 60 s')).toBeTruthy()
+  expect(await keys()).not.toContain('check')
+  await clock.advance(15_000)
+  expect(await shows(ui, 'Again in 45 s')).toBeTruthy()
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-timer' })
+  await ui.press({ key: 'check' })
+  expect(await keys()).toContain('update') // which never waits
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-clock' })
+  await clock.advance(44_000)
+  expect(await shows(ui, 'Again in 1 s')).toBeTruthy()
+  await clock.advance(1000)
+  expect(await keys()).toContain('check')
+  expect(web.asked.filter(url => url.includes('/clock/')).length).toBe(1)
+  await ui.press({ key: 'check' })
+  expect(web.asked.filter(url => url.includes('/clock/')).length).toBe(2)
+  expect(web.asked.length).toBe(count * 3)
+  await ui.unmount()
 })
