@@ -16,7 +16,9 @@ Only the keys and the **back to the game** button at the bottom close it, so a s
 
 ## Install
 
-With the [toolbar](../mod-dock) installed, click its Overlay icon. That turns it on or off in all your projects. Without the toolbar:
+**With the [toolbar](../mod-dock)** (recommended, not required), click its Overlay icon. That turns it on or off in all your projects.
+
+**Without the toolbar:**
 
 ```
 claude plugin install game-overlay --marketplace aphantasia-dev/dock-mods

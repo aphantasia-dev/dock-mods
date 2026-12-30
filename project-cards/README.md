@@ -14,7 +14,9 @@ Cards beside the chat in the Code tab of the Claude desktop app, for the ideas a
 
 ## Install
 
-With the [toolbar](../mod-dock) installed, click its Cards icon. Without the toolbar:
+**With the [toolbar](../mod-dock)** (recommended, not required), click its Cards icon.
+
+**Without the toolbar:**
 
 ```
 claude plugin install project-cards --marketplace aphantasia-dev/dock-mods

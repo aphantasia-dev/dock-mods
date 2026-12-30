@@ -13,7 +13,9 @@ For separate ideas or tasks, there is [Cards](../project-cards). Both share one 
 
 ## Install
 
-With the [toolbar](../mod-dock) installed, click its Notes icon. Without the toolbar:
+**With the [toolbar](../mod-dock)** (recommended, not required), click its Notes icon.
+
+**Without the toolbar:**
 
 ```
 claude plugin install project-notes --marketplace aphantasia-dev/dock-mods

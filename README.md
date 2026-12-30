@@ -1,63 +1,156 @@
-# Dock mods for Claude
+<p align="center">
+  <img src="docs/banner.png" alt="Dock mods for Claude: cards, notes, popups and a game overlay for the Code tab of the Claude desktop app">
+</p>
 
-Five mods for the **Code tab of the Claude desktop app**:
+<p align="center">
+  <b><a href="#install">Install</a></b> &nbsp;·&nbsp;
+  <a href="#the-mods">The mods</a> &nbsp;·&nbsp;
+  <a href="#do-i-need-the-toolbar">Do I need the toolbar?</a> &nbsp;·&nbsp;
+  <a href="#update">Update</a> &nbsp;·&nbsp;
+  <a href="#good-to-know">Good to know</a>
+</p>
 
-- **[Toolbar](mod-dock)** (`mod-dock`): a slim row above the message box with an icon for each of your mods. Click an icon to turn that mod on or off in the project you are in.
-- **[Cards](project-cards)** (`project-cards`): cards beside the chat for your ideas and tasks, kept separately for each project.
-- **[Notes](project-notes)** (`project-notes`): a simple notepad beside the chat, also with its own text for each project.
-- **[Notifications](notifications)** (`notifications`): a small popup with a sound when Claude has finished its work, or waits for you, while you are in another program.
-- **[Overlay](game-overlay)** (`game-overlay`): your chats, cards and notes over a game, opened with Ctrl+Shift+Space.
+Five small mods that you can mix as you like. Take one, take all, and switch them on only where you want them.
 
-![The toolbar above the message box](docs/toolbar.png)
+## The mods
 
-<img src="docs/cards.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use">
+| | Mod | What it does |
+| :---: | :--- | :--- |
+| <img src="docs/icons/toolbar.svg" width="36" alt=""> | **[Toolbar](mod-dock)**<br>recommended | A slim row above the message box with an icon for each mod. Click an icon to turn that mod on or off. |
+| <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click puts a card into the message box. |
+| <img src="docs/icons/notes.svg" width="36" alt=""> | **[Notes](project-notes)** | A simple notepad beside the chat, with its own text for each project. |
+| <img src="docs/icons/notifications.svg" width="36" alt=""> | **[Notifications](notifications)** | A small popup with a sound when Claude has finished or waits for you, while you are in another program. |
+| <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
 
-<img src="docs/notification.png" width="368" alt="A popup that says: Project my-game has finished its work">
+<details>
+<summary><b>See them in action</b></summary>
+<br>
 
-![The overlay over a game](docs/overlay.png)
+<table>
+  <tr>
+    <td align="center" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use"></td>
+    <td align="center" width="50%"><b>Notes</b><br><br><img src="docs/notes.png" width="360" alt="A notepad beside the chat"><br><br><b>Notifications</b><br><br><img src="docs/notification.png" width="340" alt="A popup that says: Project my-game has finished its work"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>Overlay</b><br><br><img src="docs/overlay.png" alt="The overlay over a game: chats on the left, the chat in the middle, cards on the right"></td>
+  </tr>
+</table>
+
+</details>
+
+## Do I need the toolbar?
+
+**No. Every mod works on its own. But we highly recommend the toolbar, because it makes all of them much easier to use.**
+
+![The toolbar above the message box: Cards and Notes on the left, Overlay and Notifications on the right](docs/toolbar.png)
+
+| | With the toolbar | Without it |
+| :--- | :--- | :--- |
+| **Add a mod** | Click its icon | Install it yourself |
+| **Turn it on or off in a project** | Click its icon | Use Claude's plugin commands |
+| **New project** | It asks which mods you want | Mods stay as you installed them |
+| **Change settings** | Switches and sliders in a panel | Type commands, such as `/cards settings` |
+| **Update** | A blue dot tells you, one click updates | Type commands in a terminal |
 
 ## Install
 
-Install the toolbar. It offers the others by itself, so you do not need to install them separately.
+Pick one of three ways:
 
-**In the desktop app:** click **+** next to the message box, then **Plugins**. Choose **Add marketplace**, enter `aphantasia-dev/dock-mods`, then add the plugin **mod-dock**.
+| | Best if you |
+| :--- | :--- |
+| **[A. Step by step](#a-step-by-step-recommended)** (recommended) | want the toolbar and then choose your mods |
+| **[B. Everything at once](#b-everything-at-once)** | want all five right away |
+| **[C. Only single mods](#c-only-single-mods-without-the-toolbar)** | do not want the toolbar |
 
-**In a terminal session of Claude Code:**
+### A. Step by step (recommended)
 
+**Step 1: Install the toolbar**
+
+1. Open the **Code** tab of the Claude desktop app.
+2. Click **+** next to the message box, then **Plugins**.
+3. Choose **Add marketplace** and enter `aphantasia-dev/dock-mods`.
+4. Add the plugin **mod-dock**. That is the toolbar.
+
+**Step 2: Choose your mods**
+
+Open a project. The toolbar appears above the message box and asks which mods you want there. Switch on the ones you like and click **Use these**. The toolbar installs them for you.
+
+![The toolbar asks in a new project which mods you want](docs/question.png)
+
+**Step 3: Turn on Notifications and Overlay**
+
+These two count for all your projects, so the toolbar does not ask about them. Click their icons on the right side of the toolbar.
+
+That is all. Click any icon again to turn its mod off.
+
+> [!TIP]
+> You do not see the toolbar? Start a new session in the Code tab.
+
+### B. Everything at once
+
+**In the Claude app:** paste this into the message box of a session in the Code tab. Claude asks for your permission and then installs all five.
+
+```text
+Please install these five Claude Code plugins for me, one after another:
+mod-dock, project-cards, project-notes, notifications, game-overlay
+For each one, run:
+claude plugin install <name> --marketplace aphantasia-dev/dock-mods
+If the command "claude" is not found, use the program from the
+environment variable CLAUDE_CODE_EXECPATH instead.
 ```
-/plugin install mod-dock --marketplace aphantasia-dev/dock-mods
-```
 
-**From a shell:**
+**Or in a terminal**, if you have the `claude` command there:
 
 ```
 claude plugin install mod-dock --marketplace aphantasia-dev/dock-mods
+claude plugin install project-cards@dock-mods
+claude plugin install project-notes@dock-mods
+claude plugin install notifications@dock-mods
+claude plugin install game-overlay@dock-mods
 ```
 
-The toolbar then asks once in each project which mods you want there. Notifications and the overlay are one switch each for all your projects.
+Then start a new session. This turns the mods on in all your projects. With the toolbar you can turn each one off again where you do not need it.
 
-To have one of them without the toolbar, use the same lines with `project-cards`, `project-notes`, `notifications` or `game-overlay`.
+### C. Only single mods, without the toolbar
+
+Do the same as in **A, step 1**, but add the plugin you want instead of `mod-dock`. Or use a terminal:
+
+| Mod | Plugin | In a terminal | Then |
+| :--- | :--- | :--- | :--- |
+| **Cards** | `project-cards` | `claude plugin install project-cards --marketplace aphantasia-dev/dock-mods` | Type `/cards` |
+| **Notes** | `project-notes` | `claude plugin install project-notes --marketplace aphantasia-dev/dock-mods` | Type `/notes` |
+| **Notifications** | `notifications` | `claude plugin install notifications --marketplace aphantasia-dev/dock-mods` | Type `/notifications test` |
+| **Overlay** | `game-overlay` | `claude plugin install game-overlay --marketplace aphantasia-dev/dock-mods` | Press Ctrl+Shift+Space |
+
+You can add the toolbar at any time later. It finds the mods you already have.
 
 ## Update
 
-A blue dot on the gear means that a mod has an update. Open the settings, choose the mod and click **Update**. Each mod updates on its own, and your notes, cards and settings stay.
+**With the toolbar:** a blue dot on the gear means that a mod has an update. Open the settings, choose the mod and click **Update**. Your notes, cards and settings stay.
 
-This button came with version 0.5.0 of the toolbar. If you have an older version, or use a mod without the toolbar, update from a shell:
+<details>
+<summary><b>Without the toolbar</b></summary>
+<br>
 
 ```
 claude plugin marketplace update dock-mods
-claude plugin update mod-dock@dock-mods
+claude plugin update project-cards@dock-mods
 ```
 
-For Cards and Notes, run the second line in your project's folder as `claude plugin update project-cards@dock-mods --scope local` (or `project-notes`), or leave out `--scope local` if you installed it for all projects. For Notifications and the overlay, use `notifications@dock-mods` and `game-overlay@dock-mods` the same way.
+Use the plugin name of your mod in the second line. If you installed it for one project only, run the line in that project's folder and add `--scope local`.
+
+The **Update** button came with version 0.5.0 of the toolbar. If yours is older, update it this way once, with `mod-dock@dock-mods`.
+
+</details>
 
 ## Good to know
 
 - **Windows is what these were built and tested on**, with Claude Code 2.1.358. macOS and Linux are untested. The overlay, Notifications, adding images to cards, opening them and jumping to another session work on Windows only.
-- All five are for the desktop app. The toolbar shows nothing in a terminal.
-- Like every mod, they run with your permissions. The code is all here to read, except for two files of the overlay that are [Microsoft's own](game-overlay#good-to-know).
-- What you write stays on your computer. The one exception is **Adjust with AI**, which sends the text of that card to Claude through your own account.
-- To look for updates, the toolbar reads version numbers from GitHub. It sends nothing about you or your projects.
+- **For the desktop app.** The toolbar shows nothing in a terminal.
+- **Your text stays on your computer.** The one exception is **Adjust with AI**, which sends the text of that card to Claude through your own account.
+- **The toolbar looks for updates on GitHub.** It only reads version numbers and sends nothing about you or your projects.
+- **Like every mod, they run with your permissions.** The code is all here to read, except for two files of the overlay that are [Microsoft's own](game-overlay#good-to-know).
+- **This is an unofficial project**, not made by Anthropic.
 
 ## License
 

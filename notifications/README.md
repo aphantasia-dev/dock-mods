@@ -24,7 +24,9 @@ With the [toolbar](../mod-dock), click its gear, then **Notifications**. Without
 
 ## Install
 
-With the [toolbar](../mod-dock) installed, click its bell. That turns it on or off in all your projects. Without the toolbar:
+**With the [toolbar](../mod-dock)** (recommended, not required), click its bell. That turns it on or off in all your projects.
+
+**Without the toolbar:**
 
 ```
 claude plugin install notifications --marketplace aphantasia-dev/dock-mods

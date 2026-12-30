@@ -1,6 +1,6 @@
 # Toolbar (`mod-dock`)
 
-A slim row above the message box in the Code tab of the Claude desktop app, with an icon for each of your mods. It works with any mod, not only the ones in this repository.
+A slim row above the message box in the Code tab of the Claude desktop app, with an icon for each of your mods. It works with any mod, not only the ones in this repository. The other mods here also work without it, but it makes them much easier to use.
 
 ![The toolbar](../docs/toolbar.png)
 
