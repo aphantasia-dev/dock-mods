@@ -19,15 +19,20 @@ type Item = {
   isAdding: boolean
   isLit: boolean
   pick?: number
+  isFolded?: boolean // only where a press shows all of the text, or its first lines again
   lines: number[]
 }
 // The app's own cards lie over the list, unseen, to be pressed and selected. They leave only the handles free,
 // so the pointer comes here from those alone. `isStill` while a card is edited or some are selected: then none moves.
-// `heads` tells which sections, the running cards, the others and the done ones, have a heading, `head` lines high. The app draws it.
-type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; heads: boolean[]; head: number; text: number; side: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
+// `heads` tells which sections, the running cards, the others and the done ones, have a heading, `head` lines high.
+// `room` is how many lines the app keeps free below while a card folds, so that the last ones are not cut.
+type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; heads: string[]; head: number; room: number; text: number; side: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
 type Held = { id: number; from: number; y: number; grab: number; isMoving: boolean }
 // The order while a card is held, and after that until the mod has stored it.
-type Live = { order: number[]; edits: number; held: Held | null; lit?: number; asked: number[]; check?: () => void }
+type Live = { order: number[]; edits: number; held: Held | null; lit?: number; asked: number[]; check?: () => void; wish?: string; seen: Item[]; moves: Map<number, Move>; at: number; stop?: () => void }
+// A card on its way to another height: how many lines it still has to go at the start, how much of that is done, and what it
+// showed before.
+type Move = { by: number; done: number; before: Item }
 
 // All of it in one function, whose text the game overlay runs: see overlay.ts.
 export const make = () => {
@@ -39,14 +44,19 @@ export const make = () => {
   const CLEAR = '#00000000'
   const RUNNING = 0
   const DONE = 2
+  const MOVE_MS = 180
+  // The app shows some 30 pictures a second, so only the last lines glide: more would come in leaps.
+  const GLIDE = 4
+  const PIXEL = 1 / 20 // on parts of one, letters wobble in their cards
+  const SEEN = 50 // lines, about what a panel shows
   const START = 0.25 // a pointer that moves less than this is a click
 
   // Kept beside the instance's state, which is a frame behind: a quick press comes up before it is drawn.
   const lives = new WeakMap<object, Live>()
 
-  const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, heads, head, text, side, light }, surface) => {
+  const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, heads, head, room, text, side, light }, surface) => {
     const { Box, Text } = surface.elements
-    const live = lives.get(surface) ?? { order: [], edits, held: null, asked: [] }
+    const live = lives.get(surface) ?? { order: [], edits, held: null, asked: [], seen: [], moves: new Map(), at: 0 }
     lives.set(surface, live)
     if (!live.held && live.edits !== edits) live.order = []
     const arrange = () => [
@@ -54,17 +64,53 @@ export const make = () => {
       ...live.order.flatMap(id => cards.find(card => card.id === id) ?? []),
     ].sort((a, b) => a.section - b.section)
 
-    const hasHead = (items: Item[], at: number) => heads[items[at]!.section]! && items[at]!.section !== items[at - 1]?.section
+    // Folding and unfolding glides. The app's own cards have their new height at once.
+    const now = Date.now()
+    const bodyOf = (card: Item) => card.lines[font]! - ROW - INNER - (card.isTagged ? 1 + INNER : 0)
+    const stillFor = (card: Item) => {
+      const move = live.moves.get(card.id)
+      return move ? move.by * (1 - move.done) ** 2 : 0
+    }
+    const heightAt = (card: Item) => Math.round((bodyOf(card) + stillFor(card)) / PIXEL) * PIXEL
+    for (const card of cards) {
+      const before = live.seen.find(one => one.id === card.id)
+      if (surface.isMotionReduced || !before?.parts || !card.parts || before.isFolded === undefined || card.isFolded === undefined || before.isFolded === card.isFolded) continue
+      // What the app draws itself is at its new place at once, so near such a card nothing glides.
+      const order = arrange()
+      const at = order.indexOf(card)
+      let below = -Math.max(bodyOf(card) - bodyOf(before), 0)
+      const isApart = order.slice(at).some(one => (below += one.lines[font]! + FRAME + GAP) - one.lines[font]! < SEEN && (one.parts?.some(part => part.thumbs.flat().includes(null)) ?? true))
+      if (isApart) live.moves.delete(card.id)
+      else live.moves.set(card.id, { by: Math.max(-GLIDE, Math.min(GLIDE, bodyOf(before) + stillFor(before) - bodyOf(card))), done: -1, before })
+    }
+    live.seen = cards
+    // A picture that took the app longer does not make the next step larger.
+    for (const [id, move] of live.moves) {
+      move.done = move.done < 0 ? 0 : move.done + Math.min(now - live.at, 34) / MOVE_MS
+      if (move.done >= 1) live.moves.delete(id)
+    }
+    live.at = now
+    if (live.moves.size > 0)
+      live.stop ??= surface.every(16, () => {
+        if (live.moves.size > 0) return surface.setState({})
+        live.stop?.()
+        live.stop = undefined
+      })
+
+    const hasHead = (items: Item[], at: number) => heads[items[at]!.section] !== '' && items[at]!.section !== items[at - 1]?.section
     const heightOf = (items: Item[], font: number) =>
       items.reduce((sum, card, at) => sum + (hasHead(items, at) ? head + GAP : 0) + card.lines[font]! + FRAME + GAP, 0)
     // The lines in the right font add up to the height the app's own cards have. Each other font is tried once, so an unknown one
     // does not keep the list changing.
     if (!live.check) surface.every(1000, () => live.check!())
     live.check = () => {
-      const off = (font: number) => Math.abs(heightOf(cards, font) - 1 - surface.rows)
+      const off = (font: number) => Math.abs(heightOf(cards, font) - 1 + room - surface.rows)
       const best = (cards[0]?.lines ?? []).reduce((best, _, next) => (off(next) < off(best) ? next : best), font)
       if (off(font) < 1) live.asked = []
       if (surface.rows < 1 || live.held || off(font) < 1 || off(best) > off(font) / 2 || live.asked.includes(best)) return
+      // Twice the same: a card that was just opened is higher here a moment before it is in the app.
+      const wish = [best, heightOf(cards, font), surface.rows].join()
+      if (live.wish !== wish) return void (live.wish = wish)
       live.asked.push(best)
       surface.post({ font: best })
     }
@@ -144,8 +190,9 @@ export const make = () => {
           </Box>
           <Box flexShrink={0} width={text} flexDirection="column" gap={INNER}>
             {card.isTagged && tags}
-            <Box flexDirection="column" gap={0} paddingRight={side}>
-              {card.parts!.flatMap((part, at) => [
+            <Box flexDirection="column" gap={0} paddingRight={side} {...(live.moves.has(card.id) && { height: heightAt(card), overflow: 'hidden' as const })}>
+              <Box flexDirection="column" flexShrink={0} gap={0}>
+              {((card.isFolded && live.moves.get(card.id)?.before.parts) || card.parts!).flatMap((part, at) => [
                 at > 0 && (
                   <Box flexDirection="row" height={1} alignItems="center">
                     <Box flexGrow={1} height={0.05} backgroundColor={edge} />
@@ -166,6 +213,7 @@ export const make = () => {
                   </Box>
                 )),
               ])}
+              </Box>
             </Box>
             <Box flexDirection="row" height={ROW} alignItems="center" gap={0}>
               {!card.isTagged && tags}
@@ -200,7 +248,12 @@ export const make = () => {
     return (
       <Box flexDirection="column" gap={GAP} height={most}>
         {list.flatMap((card, at) => [
-          hasHead(list, at) && <Box flexShrink={0} height={head} />,
+          hasHead(list, at) && (
+            <Box flexDirection="row" flexShrink={0} height={head} alignItems="center" gap={1}>
+              <Text size="footnote" color={card.section === RUNNING ? 'success' : undefined} dimColor={card.section !== RUNNING}>{heads[card.section]}</Text>
+              <Box flexGrow={1} height={0.05} backgroundColor={card.section === RUNNING ? run.edge : edge} />
+            </Box>
+          ),
           card.parts === null ? (
             // In few words, since there can be hundreds.
             <Box flexShrink={0} height={height(card)} alignItems="flex-start" borderStyle="single" borderColor={edgeOf(card)} backgroundColor={fillOf(card)} paddingX={1.3} paddingTop={0.4}>

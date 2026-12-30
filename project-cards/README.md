@@ -10,6 +10,7 @@ Cards beside the chat in the Code tab of the Claude desktop app, for the ideas a
 - **Archive:** keeps the last 50 cards you deleted in each project. You can restore them or delete them forever.
 - **Start:** sends a card to Claude right away. If a task is already running, it asks you first.
 - **Use:** puts a card into the message box, so you can change it before you send it. Once you send it, the card shows a green light while Claude works on it, and is marked as done afterwards.
+- **Long cards fold.** A card with more than 6 lines shows the first 4. Click its text to see it all, and again to fold it. The card opened last has an orange outline.
 - **Waiting cards:** when something outside holds up your work, such as a website that is down, Claude asks whether to save the rest as a card. Press **Start** on it later. If it still has to wait, the card stays.
 - **Adjust with AI:** Claude rewrites a card so that it works better as a prompt. Your own text is kept and can be brought back.
 - **Images:** add pictures to a card. The mod keeps its own copies, and deletes them once neither a card, **Undo** nor the archive needs them.

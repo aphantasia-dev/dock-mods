@@ -15,7 +15,9 @@ const deck = atom({ plugin: 'project-cards', key: 'deck' } as const, NO_CARDS, {
 const isAdjusting = atom({ plugin: 'project-cards', key: 'isAdjusting' } as const, false)
 const TICK_MS = 1000
 // What the person set, as plugin.json names it. The app starts this mod anew when one of them changes.
-const setting = { isLast: false, isShort: false, deletes: false, offers: true, model: 'sonnet' }
+// Cards with more lines than `over` show only the first `shown` ones, until they are opened. `images`: those hide, too.
+type Folds = { over: number; shown: number; images: boolean }
+const setting = { isLast: false, folds: undefined as Folds | undefined, deletes: false, offers: true, model: 'sonnet' }
 // The desktop app cuts a field's text at 16384 characters.
 const FIELD_MAX = 16384
 // The desktop app leaves 8px over and below a field's text and 12px at its sides. So the field sits 4px inside an outlined
@@ -355,15 +357,20 @@ const cardText = kept((text, columns) => {
   const drawn = settled(text, columns - BESIDE - SIDE, FONTS[font]!).text
   return { text: drawn, lines: FONTS.map(table => settled(drawn, columns - BESIDE - SIDE, table).lines) }
 })
-// With that setting a card shows so many lines at most, and no images, until it is opened.
-const FOLDED = 2
 const unfolded = new Set<number>()
+const foldable = new Set<number>()
+// The list keeps its old height until a card has glided shut.
+const GLIDE_MS = 240
+const LAID_MS = [120, 320] // the app says where things are only after it has drawn them, and once more after that
+const GLIDE = 4 // lines, as in cards.tsx
+let opened: number | undefined // the one opened last, which gets the orange outline
+let shrinking: { from: number; columns: number } | undefined
 const firstLines = kept((text, columns) => {
   const cut = (length: number) => `${text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`
-  let [least, most] = [0, Math.min(text.length, 600)]
+  let [least, most] = [0, Math.min(text.length, 1500)]
   while (least < most) {
     const length = Math.ceil((least + most) / 2)
-    if (settled(cut(length), columns - BESIDE - SIDE, FONTS[font]!).lines <= FOLDED) least = length
+    if (settled(cut(length), columns - BESIDE - SIDE, FONTS[font]!).lines <= setting.folds!.shown) least = length
     else most = length - 1
   }
   return cut(least)
@@ -385,9 +392,10 @@ const THUMBS_MAX = 40000
 // shortened. No texts: too many cards to be moved.
 const DRAWN_MAX = 95000
 const MOVABLE_MAX = 250
-const NAMED_MAX = 100 // more cards than that have names only around the pointer
+const NAMED_MAX = 100 // more cards than that have names only around the pointer, and do not fold by themselves
+const PRESSED_MAX = 60 // with more than that only the tag folds a card, not a press on its text
 const imagesOf = (cards: (Card | undefined)[]) => cards.flatMap(card => card?.images ?? [])
-const tagsCost = ({ id, original, done, parts, waits }: Card) => (setting.isShort ? 290 : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (waits ? 200 : 0) + (elsewhere.has(id) ? 200 : 0)
+const tagsCost = ({ id, original, done, parts, waits }: Card) => (foldable.has(id) ? (foldable.size < PRESSED_MAX ? 560 : 290) : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (waits ? 200 : 0) + (elsewhere.has(id) ? 200 : 0)
 const shownTexts = (cards: Card[], thumbs: number) => {
   if (cards.length > MOVABLE_MAX) return
   const others = cards.reduce((sum, card) => sum + 220 + (cards.length < NAMED_MAX ? 125 : 0) + tagsCost(card) + imagesOf([card]).length * 150, thumbs + 6000)
@@ -1642,29 +1650,33 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
 
   // Long cards that show only their first lines, or could, and what their button says.
   const folds = new Map(
-    (setting.isShort ? cards : []).flatMap(card => {
+    (setting.folds && (setting.folds.images || cards.length < NAMED_MAX) ? cards : []).flatMap(card => {
       if (card === edited) return []
       const linesOf = (text: string) => cardText(text, bodyColumns).lines[font]!
       const texts = partsOf(card)
       const count = imagesOf([card]).length
-      if (count === 0 && texts.reduce((sum, text) => sum + linesOf(text), 0) <= FOLDED) return []
+      if ((count === 0 || !setting.folds!.images) && texts.reduce((sum, text) => sum + linesOf(text), 0) <= setting.folds!.over) return []
       const joined = texts.join('\n')
-      const more = Math.max(0, linesOf(joined) - FOLDED)
+      const more = Math.max(0, linesOf(joined) - setting.folds!.shown)
       const hides = [more > 0 && plural(more, 'more line'), count > 0 && plural(count, 'image')].filter(Boolean).join(' · ') || 'Show all'
       const isFolded = !unfolded.has(card.id)
-      return [[card.id, { isFolded, label: isFolded ? `▾ ${hides}` : '▴ Show less', short: isFolded ? '▾ more' : '▴ less', text: more > 0 ? firstLines(joined, bodyColumns) : joined }] as const]
+      const [open, shut] = [{ label: `▾ ${hides}`, short: '▾ more' }, { label: '▴ Show less', short: '▴ less' }]
+      return [[card.id, { isFolded, names: isFolded ? [open, shut] : [shut, open], text: more > 0 ? firstLines(joined, bodyColumns) : joined }] as const]
     }),
   )
+  foldable.clear()
+  for (const id of folds.keys()) foldable.add(id)
   const bodyOf = (card: Card): Card => {
     const fold = folds.get(card.id)
     return fold?.isFolded ? { ...card, text: fold.text, images: undefined, parts: undefined } : card
   }
   const bodies = cards.map(bodyOf)
-  const allThumbs = Math.min(THUMBS_MAX, imagesOf(bodies).reduce((sum, image) => sum + thumbPicture(image).length, 0))
+  // What the list draws itself goes by the open cards, so none of the others changes when one is opened.
+  const allThumbs = Math.min(THUMBS_MAX, imagesOf(cards).reduce((sum, image) => sum + thumbPicture(image).length, 0))
   const movable = Client && !isBroken && cards.length > 0 ? (shownTexts(bodies, allThumbs) ?? shownTexts(bodies, 0)) : undefined
   const middle = Math.max(0, cards.findIndex(card => card.id === near))
-  let thumbsLeft = movable && shownTexts(bodies, allThumbs) ? allThumbs : 0
-  const [from, to] = movable ? fullRange(movable.map(costOf), middle, thumbsLeft) : [0, 0]
+  let thumbsLeft = movable && shownTexts(cards, allThumbs) ? allThumbs : 0
+  const [from, to] = movable ? fullRange(movable.map((text, at) => costOf(folds.has(cards[at]!.id) ? cards[at]!.text : text)), middle, thumbsLeft) : [0, 0]
   // The images the list draws itself, from the nearest card on.
   const listedThumbs = new Map<string, string>()
   for (const card of cards.slice(from, to).toSorted((a, b) => Math.abs(cards.indexOf(a) - middle) - Math.abs(cards.indexOf(b) - middle)))
@@ -1675,7 +1687,8 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       listedThumbs.set(image.file, source)
     }
   // In fewer words where they would not fit in one line.
-  const tagsOf = (card: Card) => {
+  const tagsOf = (card: Card, isOther = false) => {
+    const fold = folds.get(card.id)?.names[isOther ? 1 : 0]
     const run = elsewhere.get(card.id)
     const texts = (isShort: boolean) => [
       { of: 'session', text: run && `↗ ${cut(nameOf(run), isShort ? 14 : 30)}`, color: 'success' },
@@ -1683,15 +1696,15 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       { of: 'parts', text: card.parts && `❐ ${card.parts.length} cards${isShort ? '' : ' combined'}`, color: COMBINED },
       { of: 'words', text: waiting.has(card.id) ? '✦ Adjusting…' : card.original !== undefined && (isShort ? '✦ AI' : '✦ Enhanced with AI'), color: 'claude' },
       { of: 'done', text: isDone(card) && DONE, color: 'success' },
-      { of: 'fold', text: isShort ? folds.get(card.id)?.short : folds.get(card.id)?.label, color: '' }, // in the app's gray
+      { of: 'fold', text: isShort ? fold?.short : fold?.label, color: '' }, // in the app's gray
     ].flatMap(({ text, ...tag }) => (text ? { ...tag, text } : []))
     const isWide = (tags: { text: string }[]) => tagsRoom(tags) > bodyColumns - BESIDE
     if (!isWide(texts(false))) return texts(false)
     const tags = texts(true)
     return isWide(tags) ? tags.map(tag => (tag.of === 'fold' ? { ...tag, text: tag.text[0]! } : tag)) : tags
   }
-  // Too many to go beside the buttons.
-  const isTagged = (card: Card) => tagsRoom(tagsOf(card)) > Math.max(0, bodyColumns - BESIDE - BUTTONS)
+  // Too many to go beside the buttons. A card's stay in their place when it is opened.
+  const isTagged = (card: Card) => Math.max(tagsRoom(tagsOf(card)), tagsRoom(tagsOf(card, true))) > Math.max(0, bodyColumns - BESIDE - BUTTONS)
   // What is drawn of a card, part by part.
   const drawnParts = (card: Card, text: string) =>
     partsOf(card, text).map((part, at, all) => ({ ...cardText(part, bodyColumns), thumbs: thumbRows(imagesOfPart(card, at, all.length), bodyColumns) }))
@@ -1710,13 +1723,35 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       parts: at >= from && at < to && card !== edited ? parts.map(part => ({ text: part.text, thumbs: part.thumbs.map(row => row.map(({ file }) => listedThumbs.get(file) ?? null)) })) : null,
       icon: (card.original === undefined ? 0 : 1) + (waiting.has(card.id) ? 2 : 0),
       isAdding: adding.has(card.id),
-      isLit: card === edited || (asking?.cardsKey === cardsKey && asking.id === card.id) || !!picks?.includes(card.id),
+      isLit: card === edited || (card.id === opened && folds.get(card.id)?.isFolded === false) || (asking?.cardsKey === cardsKey && asking.id === card.id) || !!picks?.includes(card.id),
       ...(picks && { pick: picks.indexOf(card.id) + 1 }),
+      ...(folds.has(card.id) && { isFolded: folds.get(card.id)!.isFolded }),
       lines: card === edited ? none.fill(more - parts.length + 1 + rows + FIELD) : parts
         .map(part => part.lines.map(lines => lines + part.thumbs.length * THUMB.height))
         .reduce((sum, lines) => sum.map((all, font) => all + lines[font]!), none.fill(more)),
     }
   })
+
+  const allLines = listed?.reduce((sum, card) => sum + card.lines[font]!, 0) ?? 0
+  const spare = shrinking?.columns === bodyColumns ? Math.max(0, Math.min(GLIDE, shrinking.from - allLines)) : 0
+  const toggle = (card: Card) => {
+    if (!unfolded.delete(card.id)) unfolded.add((opened = card.id))
+    else {
+      const mine = (shrinking = { from: allLines, columns: bodyColumns })
+      void $.clock.after(GLIDE_MS, () => {
+        if (shrinking !== mine) return
+        shrinking = undefined
+        $.ui.invalidate('ui.render')
+      })
+    }
+    $.ui.invalidate('ui.render')
+    // Into view, where it is not: a card higher than the panel with its top, any other whole.
+    for (const ms of LAID_MS) void $.clock.after(ms, () => {
+      const id = card.id.toString(36)
+      const isHigh = unfolded.has(card.id) && cardText(partsOf(card).join('\n'), bodyColumns).lines[font]! + ENDS.row + 3 > (e.props.scroll?.bodyRows ?? Infinity)
+      void $.ui.scroll({ to: { key: isHigh ? `${isTagged(card) ? 'fold' : 'text0'}-${id}` : `start-${id}` }, block: isHigh ? 'start' : 'nearest' }).catch(() => undefined)
+    })
+  }
 
   // Over the moving list (cards.tsx), which draws the outline and handle, and with a color also the rest: then this one is
   // there unseen, to be pressed and selected.
@@ -1734,14 +1769,14 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
   ]
   // The cards that are neither running nor done have a heading only below running ones.
   const heads = ['Running', cards.some(card => sectionOf(card) === 0) ? 'To do' : '', 'Done']
-  const headOf = (at: number, left = 0) => {
+  const headOf = (at: number, isListed = false) => {
     const section = sectionOf(cards[at]!)
     return (
       heads[section] !== '' &&
       (at === 0 || sectionOf(cards[at - 1]!) !== section) && (
-        <Box key={`head-${section}`} flexDirection="row" flexShrink={0} height={HEAD} marginLeft={left} alignItems="center" gap={1}>
-          <Text size="footnote" color={section === 0 ? 'success' : undefined} dimColor={section !== 0}>{heads[section]}</Text>
-          <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : SOFT} />
+        <Box key={`head-${section}`} flexDirection="row" flexShrink={0} height={HEAD} alignItems="center" gap={1}>
+          {!isListed && <Text size="footnote" color={section === 0 ? 'success' : undefined} dimColor={section !== 0}>{heads[section]}</Text>}
+          {!isListed && <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : SOFT} />}
         </Box>
       )
     )
@@ -1861,11 +1896,11 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
             back
           ))}
         {isDone(card) && (isNamed ? named('Not done yet', done, pastTags('done', 'Not done yet'), `done-${id}`) : done)}
-        {fold &&
-          tagButton('fold', fold.isFolded ? 'Show all' : 'Show less', pill('fold', ''), () => {
-            if (!unfolded.delete(card.id)) unfolded.add(card.id)
-            $.ui.invalidate('ui.render')
-          })}
+        {fold && (
+          <Button key={`fold-${id}`} plain label={fold.isFolded ? 'Show all' : 'Show less'} onPress={() => toggle(card)}>
+            {pill('fold', '')}
+          </Button>
+        )}
       </Box>
     )
     const body = drawnParts(bodyOf(card), text).flatMap((part, at) => [
@@ -1874,7 +1909,20 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
           <Box flexGrow={1} height={0.05} backgroundColor={color ?? SOFT} />
         </Box>
       ),
-      part.text !== '' && <Text color={color} dimColor={!color && isDone(card)}>{part.text}</Text>,
+      part.text !== '' &&
+        (fold && isListed && !picks && folds.size < PRESSED_MAX ? (
+          <Box flexDirection="column">
+            <Text color={color} dimColor={!color && isDone(card)}>{part.text}</Text>
+            {/* A little larger than the text, for the app's light under the pointer. */}
+            <Box position="absolute" left={-0.8} right={-0.8} top={-0.2} bottom={-0.2} flexDirection="row">
+              <Button key={`text${at}-${id}`} plain label={fold.isFolded ? 'Show all' : 'Show less'} onPress={() => toggle(card)}>
+                <Box width={bodyColumns - BESIDE - SIDE + 1.6} borderStyle="single" borderColor={CLEAR} />
+              </Button>
+            </Box>
+          </Box>
+        ) : (
+          <Text color={color} dimColor={!color && isDone(card)}>{part.text}</Text>
+        )),
       Svg && thumbsOf(part.thumbs),
     ])
     // Over the whole card while cards are selected.
@@ -2028,10 +2076,11 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
         <Box flexDirection="column">
           {/* As high as the app's own cards, by which the list finds the font. */}
           <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="column">
-            <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads: heads.map(head => head !== ''), head: HEAD, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
+            <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads, head: HEAD, room: spare, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
           </Box>
           <Box flexDirection="column" marginLeft={HANDLE} gap={1}>
-            {cards.flatMap((card, at) => [headOf(at, -HANDLE), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}
+            {cards.flatMap((card, at) => [headOf(at, true), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}
+            {spare > 0 && <Box height={Math.max(0, spare - 1)} />}
             {/* The app only lays a box over an earlier floating one if it holds one itself. */}
             <Box position="absolute" />
           </Box>
@@ -2077,7 +2126,7 @@ const drawOver = async ($: EngineInterface, look: Look) => {
 
 export const register: Register = (on, options) => {
   setting.isLast = options.newCards === 'At the bottom'
-  setting.isShort = options.longCards === 'Two lines'
+  setting.folds = options.longCards === 'Two lines' ? { over: 2, shown: 2, images: true } : options.longCards === 'In full' ? undefined : { over: 6, shown: 4, images: false }
   setting.deletes = options.finishedCards === 'Delete'
   setting.offers = options.waitingCards !== 'Off'
   setting.model = String(options.model ?? 'Sonnet').toLowerCase()

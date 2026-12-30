@@ -180,7 +180,7 @@ test('a click moves nothing, and a move keeps what another session added meanwhi
   await ui.unmount()
 })
 
-test('without cards the panel still shows, and Use gives the whole of a text too long to be shown', async ($, on) => {
+test('without cards the panel still shows, and Use gives the whole of a text too long to be shown', { options: { longCards: 'In full' } }, async ($, on) => {
   const long = 'x'.repeat(150000)
   const { store, state } = world(on, { [CARDS]: [{ id: 0, text: long }, { id: 1, text: 'short' }] })
   await $.session.start(START)
@@ -1376,7 +1376,7 @@ test('the text of a card ends before the place of the light', async ($, on) => {
   await ui.unmount()
 })
 
-test('cards are shown in full without that setting', async ($, on) => {
+test('cards are shown in full with that setting', { options: { longCards: 'In full' } }, async ($, on) => {
   world(on, { [CARDS]: [{ id: 1, text: LONG }] })
   await $.session.start(START)
   const ui = await $.ui.mount(BAND)
@@ -1407,7 +1407,7 @@ test('the running card is on top and the done ones at the bottom, whatever is mo
   const ui: any = await $.ui.mount(BAND)
   await ui.resize({ columns: 80, rows: 20, in: 'list' })
   const keys = async () => (await shownCards(ui)).map((k: string) => k.slice(-1)).join('')
-  const heads = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).filter((t: string) => /^(Running|To do|Done)$/.test(t))
+  const heads = async () => (await ui.findAll({ type: 'Text', in: 'list' })).map((t: any) => t.text).filter((t: string) => /^(Running|To do|Done)$/.test(t))
   expect(await keys()).toBe('4132')
   expect(await heads()).toEqual(['Running', 'To do', 'Done'])
   // Below its heading d is from 1.7 to 5.1, a from 7.3 and c from 11.2.
@@ -1736,4 +1736,50 @@ test('they also come along when the mod was unloaded while the chat moved', asyn
   expect(store.get(`archive:${CARDS}`)!.value).toMatchObject([{ text: 'Archived' }])
   expect(store.has('home:s1')).toBe(false)
   expect(store.has('home:s2')).toBe(true)
+})
+
+test('a card with more than six lines shows four, and a click on its text opens and folds it', async ($, on) => {
+  const lines = (count: number) => Array.from({ length: count }, (_, at) => `line ${at + 1}`).join('\n')
+  const images = [{ file: 'cccccc3.png', preview: 'AAAA' }]
+  const { clock, state } = world(on, { [CARDS]: [{ id: 1, text: lines(10) }, { id: 2, text: lines(6) }, { id: 3, text: 'a picture', images }] })
+  await $.session.start(START)
+  const ui: any = await $.ui.mount(BAND)
+  const list = async () => (await ui.find({ type: 'Client', key: 'list' })).props.props
+  const shown = async () => (await list()).cards.map((card: any) => [card.parts[0].text.split('\n').length, card.isFolded])
+  const bodies = async () => (await ui.findAll({ type: 'Box', in: 'list' })).filter((box: any) => box.props.overflow === 'hidden').map((box: any) => box.props.height)
+  expect(await shown()).toEqual([[4, true], [6, undefined], [1, undefined]])
+  expect(await seenText(ui)).toContain('▾ 6 more lines')
+  expect((await withKey(ui, 'text0-')).map((one: any) => one.key)).toEqual(['text0-1'])
+
+  await ui.press({ key: 'text0-1' })
+  expect((await shown())[0]).toEqual([10, false])
+  expect((await list()).cards.map((card: any) => card.isLit)).toEqual([true, false, false])
+  expect((await list()).room).toBe(0)
+  await ui.press({ key: 'use-1' })
+  expect(state.box).toBe(lines(10))
+
+  // While it folds, the list keeps its height for the cards below, which are still on their way.
+  await ui.press({ key: 'text0-1' })
+  expect((await shown())[0]).toEqual([4, true])
+  expect((await list()).room).toBe(4)
+  const [height] = await bodies() // only the last four lines glide, from eight to four
+  expect(height).toBeGreaterThan(4)
+  expect(height).toBeLessThanOrEqual(8)
+  await clock.advance(300)
+  expect((await list()).room).toBe(0)
+  for (let picture = 0; picture < 9; picture++) {
+    await new Promise(done => setTimeout(done, 40)) // the glide goes by the real clock
+    await ui.pointer(at(picture % 2 ? 'up' : 'down', 1)) // draws it once more
+  }
+  expect(await bodies()).toEqual([])
+  await ui.unmount()
+})
+
+test('hundreds of long cards can still be folded and moved', async ($, on) => {
+  world(on, { [CARDS]: Array.from({ length: 80 }, (_, id) => ({ id, text: `${LONG}\n${LONG}\n${LONG}` })) })
+  await $.session.start(START)
+  const ui: any = await $.ui.mount(BAND)
+  expect((await withKey(ui, 'fold-')).length).toBe(80)
+  expect((await ui.find({ type: 'Client', key: 'list' })).props.props.cards.length).toBe(80)
+  await ui.unmount()
 })
