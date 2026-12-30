@@ -22,6 +22,11 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 | <img src="docs/icons/notifications.svg" width="36" alt=""> | **[Notifications](notifications)** | A small popup with a sound when Claude has finished or waits for you, while you are in another program. |
 | <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
 
+<p align="center">
+  <img src="docs/overlay.webp" alt="A slider over a game: on the left the overlay is on, with chats, a conversation and cards; on the right it is off"><br>
+  <sub>Game in the background: <a href="https://commons.wikimedia.org/wiki/File:Ace_Combat_7_Skies_Unknown_gameplay.png">Ace Combat 7: Skies Unknown</a> © Bandai Namco Entertainment America, <a href="https://creativecommons.org/licenses/by/3.0">CC BY 3.0</a>, darkened and shown with our overlay on top. Not affiliated with or endorsed by Bandai Namco.</sub>
+</p>
+
 <details>
 <summary><b>See them in action</b></summary>
 <br>
@@ -30,9 +35,6 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
   <tr>
     <td align="center" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use"></td>
     <td align="center" width="50%"><b>Notes</b><br><br><img src="docs/notes.png" width="360" alt="A notepad beside the chat"><br><br><b>Notifications</b><br><br><img src="docs/notification.png" width="340" alt="A popup that says: Project my-game has finished its work"></td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2"><b>Overlay</b><br><br><img src="docs/overlay.png" alt="The overlay over a game: chats on the left, the chat in the middle, cards on the right"></td>
   </tr>
 </table>
 
@@ -154,4 +156,4 @@ The **Update** button came with version 0.5.0 of the toolbar. If yours is older,
 
 ## License
 
-[MIT](LICENSE), except for Microsoft's files in `game-overlay/hooks/parts`, which have their own license there.
+[MIT](LICENSE), except for Microsoft's files in `game-overlay/hooks/parts`, which have their own license there, and the Ace Combat 7 picture in `docs/overlay.webp` and `docs/slider`, which is under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0).
