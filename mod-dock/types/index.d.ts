@@ -9,6 +9,8 @@ declare module 'claude-code' {
     // `height` is how many lines the dock's own row takes at the top of the panel above the message box, for a mod that lays
     // something over that panel. It takes more while it asks which mods a new project is to have.
     // `page` is the mod whose settings the settings panel shows, or null for the list of all.
-    'mod-dock': { off: string[]; height: number; page: string | null; seen: string[] }
+    // `tested` is the mod whose test button was pressed or whose setting was changed last, and its settings as the page has them.
+    // A mod with a `test` in its dock.json hears of it with a hook on `state.set`.
+    'mod-dock': { off: string[]; height: number; page: string | null; seen: string[]; tested: { name: string; values: Record<string, string | number | boolean> } }
   }
 }

@@ -1,0 +1,147 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const world = (on: any, { root = 'D:\\my-game', entrypoint = 'claude-desktop', off = [] as string[], banner = 'off' as unknown } = {}) => {
+  const clock = mock.clock(on)
+  const store = new Map<string, unknown>()
+  const shown: any[] = []
+  const box = { text: '' }
+  const app = { banner }
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => (store.set(e.key, e.value), { value: undefined }))
+  on('state.get', { plugin: 'mod-dock' }, () => ({ value: { value: off, version: 1 } }))
+  on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Users\\me' : undefined }))
+  on('session.id', () => ({ value: 'one' }))
+  on('session.root', () => ({ value: root }))
+  on('session.repo', () => ({ value: null }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('fs.list', () => ({ value: ['1.json', '1.key', '2.json', '3.json'].map(name => ({ name, kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }))
+  on('fs.read', (_: any, { path }: any) => ({ value: path.endsWith('1.json') ? '{"sess' : JSON.stringify(path.endsWith('2.json') ? { sessionId: 'two' } : { sessionId: 'one', name: 'Double jump', entrypoint, hostSessionId: 'local_1' }) }))
+  on('process.run', (_: any, { argv, init }: any) => {
+    expect(argv[0]).toBe('powershell.exe')
+    shown.push(JSON.parse(init.env.NOTICE))
+    return { value: { exitCode: 0, stdout: 'gone', stderr: '' } }
+  })
+  on('mcp.call', (_: any, e: any) => {
+    expect([e.server, e.tool]).toEqual(['ccd_settings', 'get_settings'])
+    if (app.banner === 'unreadable') throw new Error('no such server')
+    return { value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ settings: [{ key: 'task_complete_notifications', value: app.banner }] }) }] } }
+  })
+  on('prompt.read', () => ({ value: { text: box.text, cursor: 0 } }))
+  on('prompt.fill', (_: any, e: any) => ((box.text += e.text), { isFilled: true }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'Done.' }))
+  return { clock, store, shown, box, app }
+}
+const start = ($: any) => $.session.start({ cwd: 'D:\\my-game', surface: null, isInteractive: false })
+const begin = ($: any, turnId: string, agentId?: string) => $.turn.start({ text: 'Go', turnId, ...(agentId && { agentId }) })
+const end = ($: any, turnId: string, reason = 'answer', agentId?: string) => $.turn.complete({ turnId, reason, answer: 'Done.', durationMs: 1, isAnswered: true, ...(agentId && { agentId }) })
+const work = async ($: any, clock: any, reason?: string, agentId?: string) => {
+  await begin($, 't', agentId)
+  await end($, 't', reason, agentId)
+  await clock.advance(2000)
+}
+
+test('a finished reply is told with the project, the session and its link', async ($, on) => {
+  const { clock, shown } = world(on)
+  await start($)
+  await work($, clock)
+  expect(shown).toEqual([{ title: 'Project my-game has finished its work', text: 'Double jump', link: 'claude://claude.ai/epitaxy/local_1', position: 'Top right', seconds: 10, transparency: 0, volume: 70 }])
+})
+
+test('one that failed says so, one the person stopped and a helper say nothing', async ($, on) => {
+  const { clock, shown } = world(on)
+  await work($, clock, 'aborted')
+  await work($, clock, 'answer', 'helper')
+  expect(shown).toEqual([])
+  await work($, clock, 'error')
+  expect(shown).toMatchObject([{ title: 'Project my-game stopped with a problem', isError: true }])
+})
+
+test('a reply that is followed by the next one at once is not the end', async ($, on) => {
+  const { clock, shown } = world(on)
+  await begin($, 'a')
+  await end($, 'a')
+  await begin($, 'b')
+  await clock.advance(5000)
+  expect(shown).toEqual([])
+  await end($, 'b')
+  await clock.advance(2000)
+  expect(shown.length).toBe(1)
+})
+
+test('a session without a folder goes by its name alone', async ($, on) => {
+  const { clock, shown } = world(on, { root: 'C:\\x\\scratch-workspaces\\1\\scratch-2026' })
+  await work($, clock)
+  expect(shown[0].title).toBe('Claude has finished its work')
+})
+
+test('nothing shows outside the desktop app', async ($, on) => {
+  const { clock, shown } = world(on, { entrypoint: 'cli' })
+  await work($, clock)
+  expect(shown).toEqual([])
+})
+
+test('nothing shows once the toolbar has turned it off', async ($, on) => {
+  const { clock, shown } = world(on, { off: ['notifications'] })
+  await work($, clock)
+  expect(shown).toEqual([])
+})
+
+test('the settings count, and no sound is no volume', { options: { position: 'Bottom left', duration: '5 seconds', transparency: 15, sound: false, volume: 40 } }, async ($, on) => {
+  const { clock, shown } = world(on)
+  await work($, clock)
+  expect(shown).toMatchObject([{ position: 'Bottom left', seconds: 5, transparency: 15, volume: 0 }])
+})
+
+const BAND = { component: 'AbovePrompt', plugin: 'notifications', surface: 'desktop', props: { hasSurvey: false } }
+const labels = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((one: any) => one.label ?? one.props?.label)
+
+test("the first time, it asks to turn off Claude's own notification and writes the request, once", async ($, on) => {
+  const { clock, store, box } = world(on, { banner: null })
+  box.text = 'My draft'
+  await start($)
+  await clock.advance(2000)
+  const ui = await $.ui.mount(BAND as any)
+  expect(await labels(ui)).toEqual(['Keep both', 'Turn it off'])
+  await ui.press({ key: 'off' })
+  expect(box.text).toBe('My draft\nTurn off "Task complete notifications" in the settings of the Claude app.')
+  expect(store.get('answered')).toBe(true)
+  expect(await labels(ui)).toEqual([])
+  await start($)
+  await clock.advance(2000)
+  expect(await labels(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('keeping both changes nothing, and the question goes in the other sessions too', async ($, on) => {
+  const { clock, store, box } = world(on, { banner: 'unreadable' })
+  await start($)
+  await clock.advance(2000)
+  const ui = await $.ui.mount(BAND as any)
+  expect((await labels(ui)).length).toBe(2)
+  store.set('answered', true) // answered elsewhere
+  await clock.advance(11_000)
+  expect(await labels(ui)).toEqual([])
+  store.clear()
+  await start($)
+  await clock.advance(2000)
+  await ui.press({ key: 'keep' })
+  expect([box.text, store.get('answered')]).toEqual(['', true])
+  await ui.unmount()
+})
+
+test('nobody is asked who has turned it off already, and the question goes once they do', async ($, on) => {
+  const { clock, app } = world(on)
+  await start($)
+  await clock.advance(2000)
+  const ui = await $.ui.mount(BAND as any)
+  expect(await labels(ui)).toEqual([])
+  app.banner = 'banner'
+  await start($)
+  await clock.advance(2000)
+  expect((await labels(ui)).length).toBe(2)
+  app.banner = 'off'
+  await clock.advance(11_000)
+  expect(await labels(ui)).toEqual([])
+  await ui.unmount()
+})

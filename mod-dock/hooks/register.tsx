@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Mod } from '../types'
-import { copiesOf, findMods, forget, idOf, installEverywhere, isMod, isSetOn, normalize, setHere, switchMod, uninstall } from './mods'
+import { copiesOf, findMods, forget, idOf, installEverywhere, isMod, isSetOn, normalize, setHere, switchEverywhere, switchMod, uninstall } from './mods'
 import type { Found } from './mods'
 import { forgetSettings, parse, readSettings, saveSetting } from './settings'
 import type { Field, Settings, Value } from './settings'
@@ -25,11 +25,15 @@ const PANE = 'settings'
 // What a mod may say of itself, in a file dock.json in its folder: the character and the name to show it by, or the mod it
 // is a part of, which switches both. `path` is a picture in place of the character: lines on a field of 24 by 24, written as
 // the `d` of an SVG path. One that says nothing gets its first letter and its name. No mod is named in here.
+// `everywhere` makes its icon one switch for all projects.
+// `sliders` are its settings that are a number with `min` and `max` and are set with a slider.
+// `test` says what its test button shows. The mod hears of a press, and of each changed setting, in this mod's `tested`.
 // `groups` puts its settings under headings: the heading, and the names of the settings below it.
-type Card = { icon?: string; path?: string; label?: string; partOf?: string; groups?: Record<string, string[]> }
+type Card = { icon?: string; path?: string; label?: string; partOf?: string; everywhere?: boolean; sliders?: Record<string, { step?: number; unit?: string }>; test?: string; groups?: Record<string, string[]> }
 const cards = new Map<string, Card>()
 const cardFrom = new Map<string, string>() // the folder it was read in, which is another one after an update
 const ownerOf = (name: string) => cards.get(name)?.partOf ?? name
+const isGlobal = (name: string) => cards.get(ownerOf(name))?.everywhere === true
 const labelOf = (name: string) => cards.get(name)?.label ?? name.replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase())
 const readCards = async ($: EngineInterface) => {
   for (const [name, folder] of folders) {
@@ -230,6 +234,8 @@ const find = async ($: EngineInterface) => {
   if (back.length > 0) await $.store.set('removed', (removed = removed.filter(one => !back.includes(one))))
   const gone = removed.flatMap(({ ids }) => ids.map(({ id }) => id))
   found = all.filter(({ id }) => !gone.includes(id))
+  for (const { name, folder } of found) folders.set(name, folder)
+  await readCards($)
 }
 
 const load = async ($: EngineInterface) => {
@@ -264,7 +270,7 @@ const settingsOf = async ($: EngineInterface, name: string) => {
 // Brings this folder to what the person chose for the project.
 const follow = async ($: EngineInterface, ids: string[]) => {
   await find($)
-  for (const one of found.filter(({ id }) => ids.includes(id))) {
+  for (const one of found.filter(({ id, name }) => ids.includes(id) && !isGlobal(name))) {
     const choice = (await $.store.get(`mods:${project}`)) as Choice
     const isOn = choice.mods[one.id]
     if (isOn === undefined || (await isSetOn($, one.id, root)) === isOn) continue
@@ -305,7 +311,7 @@ const decide = async ($: EngineInterface) => {
   const picks = new Map<string, boolean>()
   for (const name of names) {
     const real = partsOf(rows, name)
-    if (real.length === 0) continue
+    if (real.length === 0 || isGlobal(name)) continue
     const said = await setHere($, real[0]!.id, root)
     picks.set(name, said ?? (isUsual(name) && (newProjects !== 'Start with none' || NO_FOLDER.test(`${project}/`))))
   }
@@ -396,8 +402,30 @@ const flip = async ($: EngineInterface, name: string) => {
     await $.store.set(`off:${project}`, resting)
     return settle($)
   }
+  if (isGlobal(name)) return flipAll($, name, isOn, now)
   const ids = await apply($, new Map([[name, isOn]]), now)
   await enqueue(() => follow($, ids))
+}
+
+// One that is switched for all projects. Other open sessions follow as the app loads or unloads it there.
+const wishes = new Map<string, boolean>()
+const flipAll = async ($: EngineInterface, name: string, isOn: boolean, at: number) => {
+  const parts = partsOf(await rowsOf($), name)
+  wishes.set(name, isOn)
+  for (const one of parts) wanted.set(one.name, { isOn, at })
+  await settle($)
+  $.ui.invalidate('ui.render')
+  await enqueue(async () => {
+    if (wishes.get(name) !== isOn) return // pressed again since
+    try {
+      for (const { id } of parts) await switchEverywhere($, id, isOn, root)
+    } catch (error) {
+      $.ui.log(String(error), { to: 'debug' })
+      $.ui.toast(`${labelOf(name)} could not be turned ${isOn ? 'on' : 'off'}.`)
+      for (const one of parts) wanted.delete(one.name)
+    }
+    await load($)
+  })
 }
 
 // The gear: shows the settings, or puts them away.
@@ -475,11 +503,20 @@ const goTo = async ($: EngineInterface, name: string | null) => {
   await update($, page, () => name)
 }
 
-const set = async ($: EngineInterface, { id, values }: Settings, key: string, value: Value) => {
+// Lets a mod show what its settings look like, with the ones on the page: it starts anew with them only a while later.
+const tryOut = ($: EngineInterface, { id, values }: Settings) => {
+  const name = id.split('@')[0]!
+  if (cards.get(name)?.test) return $.state.set({ plugin: 'mod-dock', key: 'tested' }, { name, values })
+}
+const moved = new Map<string, (value: number) => unknown>() // what a slider does, by its key
+
+const set = async ($: EngineInterface, settings: Settings, key: string, value: Value) => {
+  const { id, values } = settings
   note = undefined
   if (values[key] !== value) {
     const problem = await saveSetting($, id, key, value).then(() => undefined, () => 'This could not be saved.')
     if (problem) note = { of: key, text: problem, isError: true }
+    else await tryOut($, { ...settings, values: { ...values, [key]: value } })
   }
   $.ui.invalidate('ui.render')
 }
@@ -510,6 +547,13 @@ export const register: Register = (on, options) => {
     // The project can change, and another window can have it open too.
     $.clock.every(2000, () => void enqueue(() => tick($)))
     return started
+  })
+
+  on('ui.message', async ($, e, next) => {
+    const move = moved.get(e.element)
+    if (!move || typeof e.data !== 'number') return next(e)
+    await move(e.data)
+    return {}
   })
 
   // The same without the row, which the app hides while it asks something.
@@ -551,7 +595,7 @@ export const register: Register = (on, options) => {
     const { Box, Button, Svg, Text } = $.ui.resolve(e)
     const buttons = mods.map(mod => ({
       key: `mod-${mod.name}`,
-      name: `${mod.label}: ${wordOf(mod)}`,
+      name: `${mod.label}: ${wordOf(mod)}${isGlobal(mod.name) ? ', in all projects' : ''}`,
       picture: tile(mod),
       width: pixels,
       press: () => void flip($, mod.name), // the app takes no other press of it until this is through
@@ -640,7 +684,7 @@ export const register: Register = (on, options) => {
   // The settings: a list of the mods, and one page for each.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     if (e.surface !== 'desktop') return next(e)
-    const { Box, Button, Input, Select, Svg, Text } = $.ui.resolve(e)
+    const { Box, Button, Client, Input, Select, Svg, Text } = $.ui.resolve(e)
     const names = [SELF, ...(await modsOf($))]
     const width = e.props.bodyColumns - GUTTER
     const at = await read($, page)
@@ -724,6 +768,7 @@ export const register: Register = (on, options) => {
     const all = await rowsOf($)
     const { fields, hidden, values } = settings
     const { groups, loose } = grouped(at, fields)
+    const isSlider = (key: string, { type, min, max }: Field) => type === 'number' && min !== undefined && max !== undefined && cards.get(at)?.sliders?.[key] !== undefined
     const control = (key: string, field: Field) => {
       const title = field.title ?? key
       const value = values[key]
@@ -734,6 +779,16 @@ export const register: Register = (on, options) => {
           </Button>,
         )
       }
+      if (isSlider(key, field)) {
+        const { min, max } = field as { min: number; max: number }
+        const { step = 1, unit = '' } = cards.get(at)!.sliders![key]!
+        moved.set(`slider-${key}`, to => set($, settings, key, to))
+        return (
+          <Box flexShrink={0}>
+            <Client key={`slider-${key}`} module="./slider.tsx" width={24} height={1.2} props={{ value: Number(value ?? min), min, max, step, unit }} />
+          </Box>
+        )
+      }
       return (
         <Box flexShrink={0}>
           <Select key={title} options={field.options!.map(value => ({ value }))} value={String(value)} onSelect={picked => set($, settings, key, picked)} />
@@ -742,7 +797,7 @@ export const register: Register = (on, options) => {
     }
     const row = ([key, field]: [string, Field]) => {
       const title = field.title ?? key
-      const isTyped = field.type !== 'boolean' && !field.options?.length
+      const isTyped = field.type !== 'boolean' && !field.options?.length && !isSlider(key, field)
       const said = note?.of === key && note
       return (
         <Box key={`row-${key}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
@@ -780,7 +835,7 @@ export const register: Register = (on, options) => {
       )
     }
     // The mods a new project starts with.
-    const starts = modsFor(names.slice(1).filter(name => partsOf(all, name).length > 0), name => ({ isOn: isUsual(name) }))
+    const starts = modsFor(names.slice(1).filter(name => partsOf(all, name).length > 0 && !isGlobal(name)), name => ({ isOn: isUsual(name) }))
     const usualRows = starts.map(mod => (
       <Box key={`usual-row-${mod.name}`} flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={0.8}>
         <Svg source={tile(mod, false)} alt="" width={26} height={26} />
@@ -848,6 +903,22 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
+
+    const { test } = cards.get(at) ?? {}
+    const isRunning = stateOf(all, at).isOn && !stateOf(all, at).isBusy
+    const testRow = (text: string) => (
+      <Box key="test-row" flexDirection="row" alignItems="center" columnGap={1.6} paddingX={1.4} paddingY={1}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+          <Text>Try it out</Text>
+          <Text dimColor size="footnote">{isRunning ? text : 'Turn it on with its icon first.'}</Text>
+        </Box>
+        {isRunning && (
+          <Box flexShrink={0}>
+            <Button key="test" label="Test" onPress={() => tryOut($, settings)} />
+          </Box>
+        )}
+      </Box>
+    )
 
     // Taking it out of all projects, at the end of its page. One this session has from a folder is not Claude's to take out.
     const [self] = modsFor([at], () => ({ isOn: true }))
@@ -927,6 +998,7 @@ export const register: Register = (on, options) => {
       </Box>,
       [
         (known || version) && boxed(undefined, [versionRow()]),
+        test && boxed(undefined, [testRow(test)]),
         fields.length + hidden.length === 0 && <Text dimColor>This mod has no settings.</Text>,
         boxed(undefined, loose.map(row)),
         ...groups.map(group => boxed(group.title, group.fields.map(row))),

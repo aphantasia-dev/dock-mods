@@ -1,0 +1,44 @@
+{
+  "name": "notifications",
+  "version": "0.4.1",
+  "description": "A small popup in a corner of the screen when Claude has finished its work in a project while you are in another program",
+  "license": "MIT",
+  "userConfig": {
+    "position": {
+      "type": "string",
+      "title": "Position",
+      "description": "The corner of the screen.",
+      "options": ["Top right", "Top left", "Bottom right", "Bottom left"],
+      "default": "Top right"
+    },
+    "duration": {
+      "type": "string",
+      "title": "Stays for",
+      "description": "The popup waits while the pointer is on it.",
+      "options": ["5 seconds", "10 seconds", "30 seconds", "5 minutes"],
+      "default": "10 seconds"
+    },
+    "transparency": {
+      "type": "number",
+      "title": "Transparency",
+      "description": "How much shows through the popup. The text stays solid.",
+      "min": 0,
+      "max": 50,
+      "default": 0
+    },
+    "sound": {
+      "type": "boolean",
+      "title": "Sound",
+      "description": "Play a short sound with the popup.",
+      "default": true
+    },
+    "volume": {
+      "type": "number",
+      "title": "Volume",
+      "description": "How loud the sound is.",
+      "min": 0,
+      "max": 100,
+      "default": 70
+    }
+  }
+}

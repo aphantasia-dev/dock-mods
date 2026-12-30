@@ -135,6 +135,14 @@ export function installEverywhere($: EngineInterface, id: string, root: string) 
   return claude($, 'install', id, 'user', root)
 }
 
+// The same switch for all projects. What single projects say of it goes first, since that would count more.
+export async function switchEverywhere($: EngineInterface, id: string, isOn: boolean, root: string) {
+  for (const { scope, projectPath } of await copiesOf($, id))
+    if (scope === 'user' || (scope === 'local' && projectPath !== undefined && (await $.fs.exists(projectPath)))) await claude($, 'uninstall', id, scope, projectPath ?? root)
+  await installEverywhere($, id, root)
+  if (!isOn) await claude($, 'disable', id, 'user', root)
+}
+
 // Deletes what a mod saved: its files and its values. Claude itself leaves the values, and the files too as long as a project
 // whose folder is gone is on its list. A mod's own folder is never one of these.
 export async function forget($: EngineInterface, id: string) {

@@ -1,0 +1,8 @@
+{
+  "icon": "!",
+  "path": "M6 16.5V10.5a6 6 0 0 1 12 0v6l1.8 1.8H4.2zM10 21.2a2.2 2.2 0 0 0 4 0",
+  "label": "Notifications",
+  "everywhere": true,
+  "sliders": { "transparency": { "step": 5, "unit": "%" }, "volume": { "step": 5, "unit": "%" } },
+  "test": "Shows a popup with these settings, also when you change one."
+}

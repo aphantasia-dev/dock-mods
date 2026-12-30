@@ -6,7 +6,7 @@ A slim row above the message box in the Code tab of the Claude desktop app, with
 
 ## What it does
 
-- **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected.
+- **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected, except by a mod made to be on or off everywhere, which says so on hover.
 - **Ask in new projects.** The first time you open a project, it asks which mods you want there. You can also let it use your usual mods, or none.
 - **Settings in one place.** The gear opens a panel with the settings of the toolbar and of each mod.
 - **Update each mod on its own.** A blue dot on the gear means that a mod has an update. Its settings page shows both versions and an Update button. Nothing updates by itself, and what the mod saved is kept.
@@ -46,6 +46,9 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 - `label`: the name shown on hover and in the settings.
 - `path`: the outline of the icon, as SVG path data on a 24 × 24 grid.
 - `icon`: a single character, used where there is no `path`.
+- `everywhere`: `true` makes its icon one switch for all projects.
+- `sliders`: settings to draw as a slider, such as `{ "volume": { "step": 5, "unit": "%" } }`. Each has to be a `number` with `min` and `max` in your `userConfig`.
+- `test`: adds a **Test** button to your settings page, with this text beside it. Pressing it, or changing a setting, writes `{ name, values }` to this mod's state `tested`, which your mod hears with a hook on `state.set` for `{ plugin: 'mod-dock', key: 'tested' }`.
 - `partOf`: the name of another mod that this one belongs to. One icon then switches both.
 - `groups`: headings for the settings page, each with the names of the `userConfig` options below it.
 

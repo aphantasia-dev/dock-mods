@@ -322,10 +322,17 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
       save()
       return { value: { exitCode: 0, stdout: '', stderr: '' } }
     }
-    const settings = read(local())
+    const settingsAt = `${cwd.replaceAll('\\', '/')}/.claude/settings.local.json`
+    const settings = read(settingsAt)
     const kept = settings.enabledPlugins ?? {}
     const scope = argv[argv.indexOf('--scope') + 1]
     if (scope === 'user') {
+      if (verb === 'disable') {
+        const all = read(SETTINGS)
+        all.enabledPlugins[id] = false
+        put(SETTINGS, all)
+        return { value: { exitCode: 0, stdout: '', stderr: '' } }
+      }
       const others = (list[id] ?? []).filter(one => one.scope !== 'user')
       const all = read(SETTINGS)
       if (verb === 'install') (list[id] = [...others, { scope, installPath: `C:/copies/${id}` }]), (all.enabledPlugins[id] = true)
@@ -339,7 +346,7 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
     if (verb === 'install') (list[id] = [...rest, { scope: 'local', projectPath: cwd, installPath: `C:/copies/${id}` }]), (kept[id] = true)
     if (verb === 'uninstall') (rest.length ? (list[id] = rest) : delete list[id]), delete kept[id]
     if (verb === 'disable') kept[id] = false
-    put(local(), { ...settings, enabledPlugins: kept })
+    put(settingsAt, { ...settings, enabledPlugins: kept })
     save()
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
@@ -824,5 +831,97 @@ test('after a check the button waits a minute and counts down, for that mod alon
   await ui.press({ key: 'check' })
   expect(web.asked.filter(url => url.includes('/clock/')).length).toBe(2)
   expect(web.asked.length).toBe(count * 3)
+  await ui.unmount()
+})
+
+test('a mod can be switched for all projects at once, and what single projects said of it goes', async ($, on) => {
+  const { ran, reload, clock, put, disk, store, state, flags, rests } = shop(on, { 'clock@shop': [{ scope: 'local', projectPath: 'D:\\Pay' }, { scope: 'local', projectPath: 'D:\\Gone' }] })
+  flags.gone = 'D:\\Gone'
+  put('C:/shop/clock/dock.json', { everywhere: true })
+  put('D:/Pay/.claude/settings.local.json', { enabledPlugins: { 'clock@shop': true } })
+  store.set('mods:d:/game', { mods: { 'clock@shop': false }, version: 1, folders: {} }) // from before it was one for all
+  store.set('mods:d:/pay', { mods: { 'clock@shop': false }, version: 3, folders: {} })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await clock.advance(2000)
+  expect(ran).toEqual([])
+  expect(await mods(ui)).toEqual(['C Clock: off, in all projects', 'T Timer: off'])
+  const isOnFor = () => JSON.parse(disk.get(SETTINGS)!.text).enabledPlugins['clock@shop']
+  await ui.press({ key: 'mod-clock' })
+  expect(ran).toEqual(['uninstall clock@shop --scope local --keep-data', 'install clock@shop --scope user'])
+  expect(isOnFor()).toBe(true)
+  expect(JSON.parse(disk.get('D:/Pay/.claude/settings.local.json')!.text).enabledPlugins).toEqual({})
+  reload()
+  await clock.advance(2000)
+  expect((await mods(ui))[0]).toBe('C Clock: on, in all projects')
+  state.root = 'D:\\Pay'
+  await clock.advance(2000)
+  expect((await mods(ui))[0]).toBe('C Clock: on, in all projects')
+  expect(ran.length).toBe(2)
+  ran.length = 0
+  await ui.press({ key: 'mod-clock' })
+  expect(ran).toEqual(['uninstall clock@shop --scope user --keep-data', 'install clock@shop --scope user', 'disable clock@shop --scope user'])
+  expect(isOnFor()).toBe(false)
+  expect(rests()).toEqual(['clock'])
+  reload()
+  await clock.advance(2000)
+  expect((await mods(ui))[0]).toBe('C Clock: off, in all projects')
+  await ui.unmount()
+})
+
+test('a new project is not asked about a mod that is for all projects', async ($, on) => {
+  const { put } = shop(on, {})
+  put('C:/shop/clock/dock.json', { everywhere: true })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.unmount()
+  const asked = await $.ui.mount(BAND)
+  expect((await buttons(asked)).map((one: any) => one.key)).toEqual(['settings', 'pick-timer', 'none', 'use'])
+  await asked.unmount()
+})
+
+const SLIDER = { sliders: { hours: { step: 2, unit: ' h' }, face: {} }, test: 'Rings once.' }
+const FROM0 = { ...FIELDS, hours: { ...FIELDS.hours, min: 0 } }
+
+test('a number with a slider is dragged, and saved once when the pointer lets go', async ($, on) => {
+  const { disk, put } = world(on, [mod('mod-dock'), mod('clock')], { clock: JSON.stringify(SLIDER) })
+  put('../clock/.claude-plugin/plugin.json', manifest('clock', FROM0))
+  const ui = await open($, 'clock')
+  const saved = () => (disk.has(SETTINGS) ? JSON.parse(disk.get(SETTINGS)!.text).pluginConfigs.clock.options.hours : undefined)
+  const shown = async () => (await ui.find({ type: 'Text', in: 'slider-hours' }))!.text
+  const at = (type: 'down' | 'move' | 'up', x: number) => ui.pointer({ type, x, y: 0, button: 'left', in: 'slider-hours' })
+  expect((await ui.findAll({ type: 'Client' })).length).toBe(1) // the face has options, so it keeps its list
+  await at('move', 0) // held elsewhere
+  await at('down', 2)
+  await at('move', 500)
+  expect(await shown()).toBe('24 h')
+  expect(saved()).toBe(undefined)
+  await at('move', -500)
+  expect(await shown()).toBe('0 h')
+  await at('up', -500)
+  expect(saved()).toBe(0)
+  await ui.key({ key: 'right', in: 'slider-hours' })
+  expect(saved()).toBe(2)
+  await ui.key({ key: 'end', in: 'slider-hours' })
+  expect(saved()).toBe(24)
+  await ui.unmount()
+})
+
+test('a mod is told to show its settings by the test button and by each change, but only while it is on', async ($, on) => {
+  const told: unknown[] = []
+  on('state.set', { plugin: 'mod-dock', key: 'tested' } as any, (_: any, e: any, next: any) => (told.push(e.value), next(e)))
+  const { put } = world(on, [mod('mod-dock'), mod('clock'), mod('timer')], { clock: JSON.stringify(SLIDER) })
+  put('../clock/.claude-plugin/plugin.json', manifest('clock', FROM0))
+  put('../timer/.claude-plugin/plugin.json', manifest('timer', FROM0))
+  const ui = await open($, 'clock')
+  await ui.press({ key: 'test' })
+  await ui.press({ key: 'ticks' })
+  const values = { face: 'Round', ticks: false, hours: 12 }
+  expect(told).toEqual([{ name: 'clock', values }, { name: 'clock', values: { ...values, ticks: true } }])
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-timer' })
+  await ui.press({ key: 'ticks' })
+  expect(told.length).toBe(2)
+  expect((await buttons(ui)).some((one: any) => one.key === 'test')).toBe(false)
   await ui.unmount()
 })

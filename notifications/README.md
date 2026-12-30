@@ -1,0 +1,26 @@
+# Notifications (`notifications`)
+
+A small popup in a corner of the screen when Claude has finished its work in a project while you are in another program, for the Code tab of the Claude desktop app.
+
+## What it does
+
+- **Tells you when Claude is done:** "Project my-game has finished its work", with the name of the session. If a reply ended with an error, it says so.
+- **Stays away while you use Claude.** It shows only while another program is in front, and goes as soon as you are back.
+- **Click it** to open that session, or close it with the ✕.
+- **Settings:** the corner of the screen (top right by default), how long it stays, how transparent it is, and the sound with its volume. A **Test** button shows a popup with your settings, and so does each change.
+
+It says nothing when you stop a reply yourself.
+
+## Install
+
+With the [toolbar](../mod-dock) installed, click its bell. That turns it on or off in all your projects. Without the toolbar:
+
+```
+claude plugin install notifications --marketplace aphantasia-dev/dock-mods
+```
+
+## Good to know
+
+- Windows only. On macOS and Linux it does nothing.
+- Claude has a banner of its own for finished tasks, so you would be told twice. If it is on, the mod asks once whether to turn it off, which we recommend: the button writes the request into the message box, and Claude does it when you send it. You can also do it yourself: **Task complete notifications** in Claude's settings under Notifications.
+- It sends nothing anywhere. The popup is a short PowerShell script in `hooks/popup.ps1`.

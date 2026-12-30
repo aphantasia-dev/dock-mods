@@ -1,0 +1,139 @@
+import type { EngineInterface, Register } from 'claude-code'
+
+type Notice = { title: string; text: string; link?: string; isError?: boolean; isPreview?: boolean }
+const LOOK_MS = 10_000 // how soon the question goes when it was answered in another session
+const PAUSE_MS = 1000 // a message sent during a reply starts the next one at once
+const SECONDS: Record<string, number> = { '5 seconds': 5, '30 seconds': 30, '5 minutes': 300 }
+
+// The app keeps a file for each open session, with its name and the id its own links go by.
+const findSelf = async ($: EngineInterface): Promise<{ name?: string; entrypoint?: string; hostSessionId?: string } | undefined> => {
+  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await $.env.get('USERPROFILE')}/.claude`
+  const id = await $.session.id()
+  for (const { name: file } of await $.fs.list(`${config}/sessions`)) {
+    if (!file.endsWith('.json')) continue
+    try {
+      const one = JSON.parse(String(await $.fs.read(`${config}/sessions/${file}`)))
+      if (one.sessionId === id) return one
+    } catch {} // half written, or gone since
+  }
+  return undefined
+}
+// The app keeps a new folder for each session that has none, whose name says nothing.
+const projectOf = async ($: EngineInterface) => {
+  const repo = await $.session.repo().catch(() => null)
+  const folder = (repo?.root ?? (await $.session.root())).replaceAll('\\', '/')
+  return folder.includes('/scratch-workspaces/') ? undefined : folder.split('/').filter(Boolean).at(-1)
+}
+// The toolbar tells the mods that were just turned off and are loaded for some seconds more.
+const isResting = async ($: EngineInterface) => {
+  const { value } = await $.state.get({ plugin: 'mod-dock', key: 'off' } as never).catch(() => ({ value: [] }))
+  return ((value ?? []) as readonly unknown[]).includes('notifications')
+}
+
+// Whether to ask about the notice of its own that Claude shows by default. The app lets a mod read that setting, not change it.
+const shouldAsk = async ($: EngineInterface) => {
+  if (!/^[a-z]:/i.test($.plugin.root) || (await $.store.get('answered')) === true) return false
+  if ((await findSelf($))?.entrypoint !== 'claude-desktop') return false
+  try {
+    const { content } = await $.mcp.call('ccd_settings', 'get_settings')
+    const text = content.map(block => (block.type === 'text' ? String(block.text) : '')).join('')
+    const one = (JSON.parse(text).settings as { key: string; value: unknown }[]).find(({ key }) => key === 'task_complete_notifications')
+    return one?.value !== 'off'
+  } catch {
+    return true // it can't be read here, and it is on unless someone turned it off
+  }
+}
+
+type Options = Readonly<Record<string, unknown>>
+const show = async ($: EngineInterface, notice: Notice, options: Options) => {
+  if (!/^[a-z]:/i.test($.plugin.root)) return // shortcut: Windows only, add another popup when someone has a Mac to try it on.
+  const seconds = SECONDS[String(options.duration)] ?? 10
+  const { exitCode, stderr } = await $.process.run(['powershell.exe', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', `${$.plugin.root}/hooks/popup.ps1`], {
+    env: { NOTICE: JSON.stringify({ ...notice, position: options.position ?? 'Top right', seconds, transparency: Number(options.transparency ?? 0), volume: options.sound === false ? 0 : Number(options.volume ?? 70) }) },
+    timeoutMs: 600_000,
+  })
+  if (exitCode !== 0) $.ui.log(stderr, { to: 'debug' })
+}
+
+export const register: Register = (on, options) => {
+  let turn = 0 // counts the replies that began
+  let isAsking = false
+
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    const ask = async () => {
+      do {
+        await $.clock.sleep(isAsking ? LOOK_MS : PAUSE_MS)
+        const before = isAsking
+        isAsking = await shouldAsk($)
+        if (isAsking !== before) $.ui.invalidate('ui.render')
+      } while (isAsking)
+    }
+    void ask().catch(() => undefined)
+    return started
+  })
+
+  // The toolbar's test button, and each setting changed there: with the values it has, while Claude is in front too.
+  on('state.set', { plugin: 'mod-dock', key: 'tested' } as never, async ($, e, next) => {
+    const done = await next(e)
+    const { name, values } = (e as { value?: { name?: string; values?: Options } }).value ?? {}
+    if (name === 'notifications') void show($, { title: 'Project my-project has finished its work', text: 'This is how it looks', isPreview: true }, values ?? options).catch(() => undefined)
+    return done
+  })
+
+  on('ui.render', { component: 'AbovePrompt', plugin: 'notifications' }, ($, e, next) => {
+    if (!isAsking || e.surface !== 'desktop' || e.props.hasSurvey) return next(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const answer = async (isOff: boolean) => {
+      if (isOff) {
+        // Sent by the person, since the app changes its settings only at their word.
+        const { text } = await $.prompt.read()
+        const { isFilled } = await $.prompt.fill({ text: `${text === '' ? '' : '\n'}Turn off "Task complete notifications" in the settings of the Claude app.`, mode: 'append' })
+        $.ui.toast(isFilled ? 'Send the message, and Claude turns it off.' : 'You can turn it off in the settings of Claude, under Notifications.')
+      }
+      isAsking = false
+      $.ui.invalidate('ui.render')
+      await $.store.set('answered', true)
+    }
+    return (
+      <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={1.6} rowGap={0.7} paddingBottom={0.3}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+          <Text weight="medium">Turn off Claude's own notification? (recommended)</Text>
+          <Text dimColor size="footnote">Claude has a banner of its own for finished tasks. With it on, you are told twice.</Text>
+        </Box>
+        <Box flexDirection="row" flexShrink={0} columnGap={1}>
+          <Button key="keep" label="Keep both" onPress={() => answer(false)} />
+          <Button key="off" variant="primary" label="Turn it off" onPress={() => answer(true)} />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('turn.start', ($, e, next) => {
+    if (e.agentId === undefined) turn++
+    return next(e)
+  })
+  // Not when the person stopped it, or for one of Claude's helpers.
+  on('turn.complete', async ($, e, next) => {
+    const ended = await next(e)
+    if (e.agentId !== undefined || e.reason === 'aborted') return ended
+    const own = turn
+    const tell = async () => {
+      await $.clock.sleep(PAUSE_MS)
+      if (turn !== own || (await isResting($))) return
+      const self = await findSelf($)
+      if (self?.entrypoint !== 'claude-desktop') return
+      const project = await projectOf($)
+      const who = project === undefined ? 'Claude' : `Project ${project}`
+      const isError = e.reason !== 'answer'
+      await show($, {
+        title: isError ? `${who} stopped with a problem` : `${who} has finished its work`,
+        text: self.name ?? '',
+        ...(self.hostSessionId && { link: `claude://claude.ai/epitaxy/${self.hostSessionId}` }),
+        ...(isError && { isError }),
+      }, options)
+    }
+    void tell().catch(() => undefined)
+    return ended
+  })
+}
