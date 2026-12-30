@@ -1,6 +1,6 @@
 {
   "name": "game-overlay",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Your Claude chats over a game or any other program, opened with Ctrl+Shift+Space",
   "license": "MIT",
   "types": "./types/index.d.ts",

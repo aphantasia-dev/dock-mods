@@ -34,8 +34,7 @@ public class Own : Form {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint own, uint other, bool isOn);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-  [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int l, int t, int r, int b, int w, int h);
-  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+  [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr w, int[] edges);
   [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
   public struct Letter { public IntPtr Kind; public int Size; public IntPtr Text; }
   const string KEYS = "Ctrl+Shift+Space"; string keys = "", wanted = KEYS, taken = ""; int mods, key, id = 1; int smoothness; double fade, shown, from; bool isFading, isUntold; DateTime fadeAt, savedAt; const double DARK = 0.62;
@@ -48,9 +47,9 @@ public class Own : Form {
   public Own(string page, string data, string version) {
     SetProcessDPIAware(); this.data = data; this.version = version;
     Text = TITLE + Environment.GetEnvironmentVariable("OVERLAY_TEST"); FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
-    BackColor = Color.FromArgb(31, 31, 30); Bounds = Screen.PrimaryScreen.Bounds; Region = new Region(new Rectangle(0, 0, 1, 1));
+    BackColor = Color.Black; Bounds = Screen.PrimaryScreen.Bounds; Region = new Region(new Rectangle(0, 0, 1, 1));
     watch.Tick += delegate { if (DateTime.UtcNow >= beat) { beat = DateTime.UtcNow.AddSeconds(10); isLate = true; Beat(); } Watch(); };
-    askedAt = File.GetLastWriteTimeUtc(Path.Combine(data, "ask.json")); var handle = Handle; Tell(); TakeSettings(); Beat(); Start(page, Path.Combine(data, "web")); watch.Start();
+    askedAt = File.GetLastWriteTimeUtc(Path.Combine(data, "ask.json")); var handle = Handle; DwmExtendFrameIntoClientArea(handle, new[] { -1, -1, -1, -1 }); Tell(); TakeSettings(); Beat(); Start(page, Path.Combine(data, "web")); watch.Start();
   }
   // Every ten seconds: says that it is there, and ends when an update wants another version or no chat is left.
   void Beat() {
@@ -156,7 +155,7 @@ public class Own : Form {
     try {
       var room = await CoreWebView2Environment.CreateAsync(null, own, null);
       seat = await room.CreateCoreWebView2ControllerAsync(Handle); web = seat.CoreWebView2;
-      seat.DefaultBackgroundColor = BackColor; Place();
+      seat.DefaultBackgroundColor = Color.Transparent; Place();
       var set = web.Settings; set.AreDefaultContextMenusEnabled = false; set.AreDevToolsEnabled = false; set.IsStatusBarEnabled = false; set.IsZoomControlEnabled = false;
       web.NavigationStarting += (s, e) => { if (e.Uri != page) e.Cancel = true; }; // the page alone, whatever it holds later
       web.NewWindowRequested += (s, e) => { e.Handled = true; };
@@ -171,9 +170,7 @@ public class Own : Form {
     var all = new Region(); all.MakeEmpty();
     foreach (var piece in pieces.Split(';')) {
       var n = Array.ConvertAll(piece.Split(','), int.Parse);
-      var shape = CreateRoundRectRgn(n[0], n[1], n[0] + n[2] + 1, n[1] + n[3] + 1, n[4] * 2, n[4] * 2);
-      using (var one = Region.FromHrgn(shape)) all.Union(one);
-      DeleteObject(shape);
+      all.Union(new Rectangle(n[0], n[1], n[2], n[3]));
     }
     var old = Region; Region = all; if (old != null) old.Dispose();
   }

@@ -5,7 +5,7 @@
 <style>
 :root { --back: #1f1f1e; --raised: #2c2c2b; --field: #30302e; --line: #3f3f3d; --button: #2e2e2d; --on: #474745; --text: #f2f2f0; --soft: #a3a39f; --clay: #d97757; --green: #62b56d; --violet: #b79cf5; }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--back); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; user-select: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 button:focus-visible, textarea:focus-visible { outline: 2px solid #7aa7e8; outline-offset: 1px; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
@@ -366,11 +366,11 @@ function drawKeys({ keys, taken }) {
 }
 drawKeys({ keys: 'Ctrl+Shift+Space' })
 
-// The window is cut to the pieces, so that the game shows between them.
+// The window is cut to the pieces, so that the game shows between them. Their corners are the page's own: it is see-through, and a cut one is rough.
 let last = ''
 function tellPieces() {
   const by = devicePixelRatio
-  const all = [...document.querySelectorAll('.piece')].filter(one => !one.hidden).map(one => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.width, r.height, 16].map(n => Math.round(n * by)).join(',') }).join(';')
+  const all = [...document.querySelectorAll('.piece')].filter(one => !one.hidden).map(one => { const r = one.getBoundingClientRect(), left = Math.floor(r.left * by), top = Math.floor(r.top * by); return [left, top, Math.ceil(r.right * by) - left, Math.ceil(r.bottom * by) - top].join(',') }).join(';')
   if (all !== last) host?.postMessage(`pieces ${last = all}`)
 }
 document.querySelectorAll('.piece').forEach(one => new ResizeObserver(tellPieces).observe(one)); addEventListener('resize', tellPieces)
