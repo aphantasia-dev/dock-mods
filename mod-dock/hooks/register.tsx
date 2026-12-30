@@ -6,6 +6,8 @@ import { copiesOf, findMods, forget, idOf, installEverywhere, isMod, isSetOn, no
 import type { Found } from './mods'
 import { forgetSettings, parse, readSettings, saveSetting } from './settings'
 import type { Field, Settings, Value } from './settings'
+import { check, hasUpdate, newsOf, updateMod, versionIn } from './updates'
+import type { News } from './updates'
 
 const SELF = 'mod-dock'
 const off = atom({ plugin: 'mod-dock', key: 'off' } as const, [] as string[])
@@ -26,11 +28,13 @@ const PANE = 'settings'
 // `groups` puts its settings under headings: the heading, and the names of the settings below it.
 type Card = { icon?: string; path?: string; label?: string; partOf?: string; groups?: Record<string, string[]> }
 const cards = new Map<string, Card>()
+const cardFrom = new Map<string, string>() // the folder it was read in, which is another one after an update
 const ownerOf = (name: string) => cards.get(name)?.partOf ?? name
 const labelOf = (name: string) => cards.get(name)?.label ?? name.replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase())
 const readCards = async ($: EngineInterface) => {
   for (const [name, folder] of folders) {
-    if (cards.has(name)) continue
+    if (cardFrom.get(name) === folder) continue
+    cardFrom.set(name, folder)
     const text = await $.fs.read(`${folder}/dock.json`).catch(() => '{}')
     try {
       cards.set(name, JSON.parse(String(text)) as Card)
@@ -66,6 +70,8 @@ const tile = (mod: Mod, hasLight = true) => {
 const lines = (path: string, dark = '#a0a0a0', light = '#6f6f6f') =>
   `<svg ${SVG} viewBox="0 0 24 24"><style>path{${LINES};stroke:${dark}}@media (prefers-color-scheme:light){path{stroke:${light}}}</style><path d="${path}"/></svg>`
 const gear = lines(GEAR).replace('0 0 24 24', '-6 -6 36 36') // on a field as big as a tile
+const BLUE = '#5b9cf0' // for an update, since green says that a mod is on
+const gearWithDot = gear.replace('</svg>', `<circle cx="23" cy="1" r="4" fill="${BLUE}"/></svg>`)
 const NEXT = 'M9.5 6l6 6-6 6'
 const BACK = 'M20 12H4.5M11 5.5L4.5 12l6.5 6.5'
 const toggle = (isOn: boolean) =>
@@ -130,6 +136,13 @@ type Removed = { mod: Mod; ids: { id: string; isEverywhere: boolean }[] }
 let removed: Removed[] = []
 let leaving: { name: string; isAll: boolean; isBusy?: boolean; isGone?: boolean; problem?: string } | undefined
 
+// What is known about newer versions, by id, and which mods are being checked or updated right now.
+let news = new Map<string, News>()
+const checking = new Set<string>()
+const updating = new Set<string>()
+const DAY_MS = 86_400_000
+const SOON_MS = 300_000 // GitHub itself gives the same answer that long
+
 let queue: Promise<unknown> = Promise.resolve()
 // One after the other, apart from the switching itself, which takes a second and always goes by the last choice.
 let writing: Promise<unknown> = Promise.resolve()
@@ -166,6 +179,45 @@ const settle = async ($: EngineInterface) => {
   if (next.join() !== (await read($, off)).join()) await update($, off, () => next)
 }
 
+// The ids of a mod and its parts, as far as Claude can update them.
+const idsOf = (rows: Row[], name: string) => [...(name === SELF && ownId.includes('@') ? [ownId] : []), ...partsOf(rows, name).map(({ id }) => id)]
+const readNews = async ($: EngineInterface) => {
+  news = await newsOf($, [...(ownId.includes('@') ? [ownId] : []), ...found.map(({ id }) => id)]).catch(() => news)
+}
+// Asks GitHub about those whose last answer is older than `age`.
+const lookUp = async ($: EngineInterface, ids: string[], age: number) => {
+  const now = await $.clock.now()
+  const due = ids.filter(id => {
+    const one = news.get(id)
+    return one && !one.isFolder && !checking.has(id) && Math.abs(now - (one.at ?? -DAY_MS)) >= age
+  })
+  if (due.length === 0) return
+  for (const id of due) checking.add(id)
+  $.ui.invalidate('ui.render')
+  await Promise.all(due.map(id => check($, id).catch(() => undefined).then(() => checking.delete(id))))
+  await readNews($)
+  $.ui.invalidate('ui.render')
+}
+// One mod with its parts. The others stay as they are, also those from the same place.
+const upgrade = async ($: EngineInterface, name: string) => {
+  if (updating.has(name)) return
+  updating.add(name)
+  note = undefined
+  $.ui.invalidate('ui.render')
+  const ids = idsOf(await rowsOf($), name).filter(id => hasUpdate(news.get(id)))
+  await enqueue(async () => {
+    try {
+      for (const id of ids) await updateMod($, id, root)
+    } catch (error) {
+      $.ui.log(String(error), { to: 'debug' })
+    }
+    await load($)
+    if (ids.some(id => hasUpdate(news.get(id)))) note = { of: `update-${name}`, text: 'This could not be updated. The version you have stays.', isError: true }
+  })
+  updating.delete(name)
+  $.ui.invalidate('ui.render')
+}
+
 const find = async ($: EngineInterface) => {
   const all = await findMods($, SELF, root).catch(() => undefined) // half written while another window changes it
   if (!all) return
@@ -192,12 +244,13 @@ const load = async ($: EngineInterface) => {
   // One that is on here and not loaded, as when the app was still unloading it, is on its way.
   const choice = (await $.store.get(`mods:${project}`)) as Choice | undefined
   for (const { id, name } of found) if (choice?.mods[id] && !wanted.has(name) && realOf(rows, name) && !isLoaded(rows, name) && (await isSetOn($, id, root))) wanted.set(name, { isOn: true, at: await $.clock.now() })
-  const state = JSON.stringify([found, rows])
-  if (state !== last) $.ui.invalidate('ui.render')
-  last = state
   resting = ((await $.store.get(`off:${project}`)) ?? []) as string[]
   usual = (await $.store.get('usual')) as string[] | undefined
   ownId = await idOf($, SELF).catch(() => ownId)
+  await readNews($)
+  const state = JSON.stringify([found, rows, [...news]])
+  if (state !== last) $.ui.invalidate('ui.render')
+  last = state
   await settle($)
 }
 // Where a mod's settings are kept, by its name with the place it was installed from, and where it says what they are.
@@ -276,6 +329,7 @@ const setUsual = async ($: EngineInterface, names: string[]) => {
 
 const tick = async ($: EngineInterface) => {
   await load($)
+  if (isDrawn) void lookUp($, [...news.keys()], DAY_MS)
   await catchUp($)
 }
 
@@ -287,7 +341,7 @@ const modsOf = async ($: EngineInterface): Promise<string[]> => {
   folders.set(SELF, $.plugin.root)
   const gone = removed.flatMap(({ ids }) => ids.map(({ id }) => id.slice(0, id.lastIndexOf('@'))))
   for (const { name, state, scope } of rows) {
-    if (state !== 'enabled' || (scope !== 'session' && gone.includes(name)) || (names.includes(name) && realOf(rows, name))) continue
+    if (name === SELF || state !== 'enabled' || (scope !== 'session' && gone.includes(name)) || (names.includes(name) && realOf(rows, name))) continue
     folders.set(name, `${$.plugin.root}/../${name}`)
     if (!names.includes(name) && (seen.has(name) || (await isMod($, folders.get(name)!)))) names.push(name)
   }
@@ -349,6 +403,7 @@ const toggleSettings = async ($: EngineInterface) => {
   const pane = (await $.ui.panes()).find(one => one.id === PANE)
   if (pane?.isShown) return $.ui.close({ id: PANE })
   if (!pane) await update($, page, () => null)
+  void lookUp($, [...news.keys()], SOON_MS)
   await $.ui.open({ id: PANE, title: 'Settings', columns: 64 })
 }
 
@@ -499,7 +554,8 @@ export const register: Register = (on, options) => {
       width: pixels,
       press: () => void flip($, mod.name), // the app takes no other press of it until this is through
     }))
-    const settings = { key: 'settings', name: 'Settings', picture: gear, width: pixels, press: (): unknown => toggleSettings($) }
+    const isNew = [SELF, ...names].some(name => idsOf(rows, name).some(id => hasUpdate(news.get(id))))
+    const settings = { key: 'settings', name: isNew ? 'Settings: update available' : 'Settings', picture: isNew ? gearWithDot : gear, width: pixels, press: (): unknown => toggleSettings($) }
     const drawn = ({ key, name, picture, width, press }: typeof settings) => (
       // The app's light under the pointer is wider than a button that holds a picture, so this cuts it to the button.
       <Box key={key} flexShrink={0} overflow="hidden" padding={0} borderStyle="single" borderColor={CLEAR} hover={{ backgroundColor: CLEAR, scope: key }}>
@@ -612,6 +668,7 @@ export const register: Register = (on, options) => {
     )
 
     if (at === null || !names.includes(at)) {
+      const loaded = await rowsOf($)
       const rows = await Promise.all(
         modsFor(names, () => ({ isOn: true })).map(async mod => {
           const { fields } = await settingsOf($, mod.name)
@@ -626,6 +683,11 @@ export const register: Register = (on, options) => {
                     {contents(mod.name, fields) || 'No settings'}
                   </Text>
                 </Box>
+                {idsOf(loaded, mod.name).some(id => hasUpdate(news.get(id))) && (
+                  <Box flexShrink={0} height={1} paddingX={1} paddingY={0} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor="rgba(91,156,240,0.18)">
+                    <Text size="footnote" color={BLUE}>Update</Text>
+                  </Box>
+                )}
                 <Svg source={lines(NEXT)} alt="" width={16} height={16} />
               </Box>
             </Button>,
@@ -731,6 +793,43 @@ export const register: Register = (on, options) => {
       </Box>
     ))
 
+    // Its version, and whether there is a newer one.
+    const ids = idsOf(all, at)
+    const newer = ids.find(id => hasUpdate(news.get(id)))
+    const known = news.get(newer ?? ids.find(id => news.get(id)?.problem) ?? ids[0] ?? '')
+    const version = known ? known.version : ids.length === 0 && all.some(one => one.name === at) ? await versionIn($, folders.get(at) ?? '') : undefined
+    const now = await $.clock.now()
+    const versionRow = () => {
+      const isChecking = ids.some(id => checking.has(id))
+      const said = note?.of === `update-${at}` && note
+      const again = (label: string) => <Button key="check" label={isChecking ? 'Checking\u2026' : label} onPress={() => lookUp($, ids, 0)} />
+      const hours = Math.floor((now - (known?.at ?? now)) / 3_600_000)
+      const when = hours < 1 ? 'just now' : hours === 1 ? '1 hour ago' : hours < 24 ? `${hours} hours ago` : 'more than a day ago'
+      const [title, text, button] = !known || known.isFolder
+        ? ['Your own version', `Version ${version ?? 'unknown'}, read from a folder on this computer`, undefined]
+        : updating.has(at)
+          ? ['Updating\u2026', 'In all your projects', undefined]
+          : newer
+            ? ['Update available', `Version ${known.newest}, you have ${version}`, <Button key="update" variant="primary" label="Update" onPress={() => upgrade($, at)} />]
+            : known.problem
+              ? ['Could not check for updates', known.problem, again('Try again')]
+              : known.newest
+                ? ['Up to date', `Version ${version}, checked ${when}`, again('Check again')]
+                : [`Version ${version}`, 'Not checked for updates yet', again('Check now')]
+      return (
+        <Box key="version" flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
+          <Box flexDirection="row" alignItems="center" columnGap={1.6}>
+            <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
+              <Text>{title}</Text>
+              <Text dimColor size="footnote">{text}</Text>
+            </Box>
+            {button && <Box flexShrink={0}>{button}</Box>}
+          </Box>
+          {said && <Text size="footnote" color="error">{said.text}</Text>}
+        </Box>
+      )
+    }
+
     // Taking it out of all projects, at the end of its page. One this session has from a folder is not Claude's to take out.
     const [self] = modsFor([at], () => ({ isOn: true }))
     const isReal = at === SELF ? ownId.includes('@') : partsOf(all, at).length > 0
@@ -808,6 +907,7 @@ export const register: Register = (on, options) => {
         <Text size="heading" weight="medium">{labelOf(at)}</Text>
       </Box>,
       [
+        (known || version) && boxed(undefined, [versionRow()]),
         fields.length + hidden.length === 0 && <Text dimColor>This mod has no settings.</Text>,
         boxed(undefined, loose.map(row)),
         ...groups.map(group => boxed(group.title, group.fields.map(row))),

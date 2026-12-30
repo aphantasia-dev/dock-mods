@@ -4,8 +4,18 @@ import type { EngineInterface } from 'claude-code'
 // Nothing in here deletes, moves or changes a mod's own files: they are only taken off Claude's lists. What a mod saved goes
 // in `forget` alone, which runs when the person ticked that. No mod is named in here.
 export type Found = { id: string; name: string; folder: string; isEverywhere: boolean; isHere: boolean }
-export type Copy = { scope: string; projectPath?: string; installPath: string }
-type Market = { source: { source: string }; installLocation: string }
+export type Copy = { scope: string; projectPath?: string; installPath: string; version?: string }
+export type Source = { source: string; repo?: string; url?: string; ref?: string; sha?: string; path?: string }
+type Market = { source: Source; installLocation: string }
+
+// `owner/name` on GitHub.
+export const repoOf = ({ repo, url = '' }: Source) => [repo ?? /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:](.+?)(?:\.git)?\/?$/.exec(url)?.[1]].find(one => /^[\w.-]+\/[\w.-]+$/.test(one ?? ''))
+// Where a mod lies in the folder its list is in: by its path, or named as a part of the very repository the list is in.
+const pathIn = (home: Market, source: unknown) => {
+  if (typeof source === 'string') return source.startsWith('./') ? source.slice(2) : undefined
+  const { path, ...from } = source as Source
+  return from.source === 'git-subdir' && repoOf(from) !== undefined && repoOf(from) === repoOf(home.source) ? path : undefined
+}
 
 // Git and the session spell one Windows folder differently (slashes, case).
 export const normalize = (path: string) => {
@@ -50,7 +60,10 @@ export async function findMods($: EngineInterface, self: string, root: string): 
   const home = markets[own]
   // shortcut: a mod that lies in another repository than its list is there only once it is installed; read its card from there when one does.
   const list = home ? await json<{ plugins?: { name: string; source: unknown }[] }>($, `${home.installLocation}/.claude-plugin/marketplace.json`).catch(() => ({ plugins: [] })) : {}
-  const offered = new Map<string, string>((list.plugins ?? []).flatMap(({ name, source }) => (typeof source === 'string' && source.startsWith('./') ? [[`${name}@${own}`, `${home!.installLocation}/${source.slice(2)}`] as const] : [])))
+  const offered = new Map<string, string>((list.plugins ?? []).flatMap(({ name, source }) => {
+    const path = pathIn(home!, source)
+    return path === undefined ? [] : [[`${name}@${own}`, `${home!.installLocation}/${path}`] as const]
+  }))
   const found: Found[] = []
   for (const id of new Set([...offered.keys(), ...Object.keys(plugins).sort()])) {
     const name = id.slice(0, id.lastIndexOf('@'))
@@ -105,9 +118,12 @@ export async function switchMod($: EngineInterface, { id, isEverywhere, isHere }
   const steps = isOn ? anew : isEverywhere ? [...anew, 'disable'] : [isHere ? 'uninstall' : 'disable']
   for (const step of steps) await claude($, step, id, 'local', root)
 }
-async function claude($: EngineInterface, step: string, id: string, scope: string, cwd: string) {
-  const { exitCode, stdout, stderr } = await $.process.run([await claudeIn($), 'plugin', step, id, '--scope', scope, ...(step === 'uninstall' ? ['--keep-data'] : [])], { cwd, timeoutMs: 120_000 })
-  if (exitCode !== 0) throw new Error(`${step}: ${stdout}${stderr}`)
+function claude($: EngineInterface, step: string, id: string, scope: string, cwd: string) {
+  return runClaude($, [step, id, '--scope', scope, ...(step === 'uninstall' ? ['--keep-data'] : [])], cwd)
+}
+export async function runClaude($: EngineInterface, args: string[], cwd: string) {
+  const { exitCode, stdout, stderr } = await $.process.run([await claudeIn($), 'plugin', ...args], { cwd, timeoutMs: 120_000 })
+  if (exitCode !== 0) throw new Error(`${args[0]}: ${stdout}${stderr}`)
 }
 
 // Out of every project. One whose folder is gone stays on Claude's list, where it does nothing.

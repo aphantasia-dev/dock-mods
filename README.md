@@ -31,12 +31,26 @@ The toolbar then asks once in each project which mods you want there.
 
 To have Notes without the toolbar, use the same lines with `project-notes`.
 
+## Update
+
+A blue dot on the gear means that a mod has an update. Open the settings, choose the mod and click **Update**. Each mod updates on its own, and your notes, cards and settings stay.
+
+This button came with version 0.5.0 of the toolbar. If you have an older version, or use Notes without the toolbar, update from a shell:
+
+```
+claude plugin marketplace update dock-mods
+claude plugin update mod-dock@dock-mods
+```
+
+For Notes, run the second line in your project's folder as `claude plugin update project-notes@dock-mods --scope local`, or leave out `--scope local` if you installed it for all projects.
+
 ## Good to know
 
 - **Windows is what these were built and tested on**, with Claude Code 2.1.358. macOS and Linux are untested. Adding images to cards, opening them and jumping to another session work on Windows only.
 - Both mods draw for the desktop app. The toolbar shows nothing in a terminal.
 - Like every mod, they run with your permissions. The code is all here to read.
 - What you write stays on your computer. The one exception is **Adjust with AI**, which sends the text of that card to Claude through your own account.
+- To look for updates, the toolbar reads version numbers from GitHub. It sends nothing about you or your projects.
 
 ## License
 

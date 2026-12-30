@@ -1,9 +1,10 @@
 {
   "name": "mod-dock",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A line at the top of the panel above the message box with an icon for each mod, to turn it on or off per project, and a settings panel for all of them",
   "license": "MIT",
   "types": "./types/index.d.ts",
+  "network": { "hosts": ["raw.githubusercontent.com"] },
   "userConfig": {
     "iconSize": {
       "type": "string",

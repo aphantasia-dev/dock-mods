@@ -9,6 +9,7 @@ A slim row above the message box in the Code tab of the Claude desktop app, with
 - **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected.
 - **Ask in new projects.** The first time you open a project, it asks which mods you want there. You can also let it use your usual mods, or none.
 - **Settings in one place.** The gear opens a panel with the settings of the toolbar and of each mod.
+- **Update each mod on its own.** A blue dot on the gear means that a mod has an update. Its settings page shows both versions and an Update button. Nothing updates by itself, and what the mod saved is kept.
 - **Uninstall.** Each mod's settings page has an Uninstall button. What the mod saved is kept unless you tick **Also delete everything it saved**.
 
 ![A new project asks which mods you want](../docs/question.png)
@@ -25,7 +26,9 @@ The [main page](../README.md#install) also has the steps for the desktop app.
 
 ## How it works
 
-The toolbar reads Claude's own lists of installed plugins and changes them only by running `claude plugin install`, `uninstall` and `disable`. It takes mods off those lists and never deletes a mod's source files. Switching takes a few seconds, and waits while Claude is answering.
+The toolbar reads Claude's own lists of installed plugins and changes them only by running `claude plugin install`, `uninstall`, `disable`, `update` and `marketplace update`. It takes mods off those lists and never deletes a mod's source files. Switching takes a few seconds, and waits while Claude is answering.
+
+To look for updates, it reads the version numbers of your installed mods from GitHub (`raw.githubusercontent.com`), about once a day and when you open the settings. It sends nothing about you or your projects. Only mods in public GitHub repositories that have a version number can be checked.
 
 ## For mod authors
 
@@ -45,5 +48,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 - `icon`: a single character, used where there is no `path`.
 - `partOf`: the name of another mod that this one belongs to. One icon then switches both.
 - `groups`: headings for the settings page, each with the names of the `userConfig` options below it.
+
+If your repository holds several mods, list each one with a `git-subdir` source in `marketplace.json`. With a relative path such as `./my-mod`, updating one mod also loads the new version of the others in sessions that are open.
 
 The settings page itself comes from `userConfig` in your `plugin.json`.

@@ -2,7 +2,7 @@
   "name": "dock-mods",
   "owner": { "name": "dock-mods" },
   "plugins": [
-    { "name": "mod-dock", "source": "./mod-dock" },
-    { "name": "project-notes", "source": "./project-notes" }
+    { "name": "mod-dock", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "mod-dock" } },
+    { "name": "project-notes", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-notes" } }
   ]
 }

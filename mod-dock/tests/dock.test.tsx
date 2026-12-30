@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { register } from '../hooks/register'
+import { isNewer } from '../hooks/updates'
 
 const START = { cwd: 'D:\\Game', surface: 'desktop', isInteractive: true } as const
 const BAND = {
@@ -286,13 +287,14 @@ test('more icons than fit scroll sideways, and it rests without mods, in the ter
 // Claude with a list of mods on this computer: what is installed where, and its `plugin` command. `reload` is the app
 // loading what is on in the project's folder, which it does some seconds after a change.
 const HOME = 'C:/Users/me/.claude'
-const shop = (on: any, installed: Record<string, { scope: string; projectPath?: string }[]>, source = 'directory') => {
+const shop = (on: any, installed: Record<string, { scope: string; projectPath?: string; version?: string }[]>, source = 'directory') => {
   const all = world(on, [mod('mod-dock', 'user')])
   const { put, disk, state } = all
   const ran: string[] = []
   const touched: string[] = []
   const flags = { isBroken: false, gone: '' }
   const list: Record<string, any[]> = {}
+  const online: Record<string, string> = {} // the versions on GitHub
   for (const [id, copies] of Object.entries({ 'mod-dock@shop': [{ scope: 'user' }], ...installed })) list[id] = copies.map(one => ({ ...one, installPath: `C:/copies/${id}` }))
   const save = () => put(INSTALLED, { version: 2, plugins: list })
   const read = (path: string) => JSON.parse(disk.get(path)?.text ?? '{}')
@@ -313,6 +315,13 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
     ran.push(argv.slice(2).join(' '))
     const cwd = init?.cwd ?? ''
     if (flags.isBroken) return { value: { exitCode: 1, stdout: '', stderr: 'no' } }
+    if (verb === 'marketplace') return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    if (verb === 'update') {
+      const copy = list[id].find(one => one.scope === argv[5] && (one.projectPath === undefined || one.projectPath === cwd))
+      copy.version = online[id.split('@')[0]!]
+      save()
+      return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    }
     const settings = read(local())
     const kept = settings.enabledPlugins ?? {}
     const scope = argv[argv.indexOf('--scope') + 1]
@@ -353,7 +362,7 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
   let resting: string[] = []
   on('state.set', { plugin: 'mod-dock', key: 'off' }, (_: any, e: any, next: any) => ((resting = e.value), next(e)))
   const rests = () => resting
-  return { ...all, rests, ran, reload, touched, flags, toasts, local }
+  return { ...all, rests, ran, reload, touched, flags, toasts, local, online }
 }
 
 for (const source of ['directory', 'github'])
@@ -647,4 +656,144 @@ test('one turned on while the app still unloads it is shown on its way until it 
   await all.clock.advance(2000)
   expect(await run($)).toBe('Clock: off\nTimer: on\nTimer2: on')
   await ui.unmount()
+})
+
+// The toolbar, a clock and a timer from one repository on GitHub, the timer in two projects and one whose folder is gone.
+const github = (on: any, online: Record<string, string>) => {
+  const all = shop(on, {
+    'mod-dock@shop': [{ scope: 'user', version: '1.0.0' }],
+    'clock@shop': [{ scope: 'user', version: '1.0.0' }],
+    'timer@shop': [{ scope: 'local', projectPath: 'D:\\Game', version: '1.9.0' }, { scope: 'local', projectPath: 'D:\\Pay', version: '1.8.0' }, { scope: 'local', projectPath: 'D:\\Gone', version: '1.0.0' }],
+  })
+  all.flags.gone = 'D:\\Gone'
+  all.store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } })
+  all.put(`${HOME}/plugins/known_marketplaces.json`, { shop: { source: { source: 'github', repo: 'me/mods' }, installLocation: 'C:/shop' } })
+  Object.assign(all.online, online)
+  all.put('../mod-dock/dock.json', { label: 'Toolbar' })
+  const web = { asked: [] as string[], isOffline: false, status: 200 }
+  on('http.fetch', (_: any, { url }: any) => {
+    web.asked.push(url)
+    if (web.isOffline) throw new Error('offline')
+    const path = url.replace('https://raw.githubusercontent.com/me/mods/HEAD/', '')
+    const name = path.split('/')[0]!
+    const text = path === '.claude-plugin/marketplace.json' ? all.disk.get('C:/shop/.claude-plugin/marketplace.json')!.text : JSON.stringify({ version: all.online[name] })
+    return { value: { status: web.status, ok: web.status === 200, headers: {}, text } }
+  })
+  return { ...all, web, versions: (id: string) => JSON.parse(all.disk.get(INSTALLED)!.text).plugins[id].map((one: any) => one.version) }
+}
+const shows = (ui: any, text: string | RegExp) => ui.find({ type: 'Text', text })
+const gearOf = async (ui: any) => (await buttons(ui)).at(-1).label
+
+test('an update of one mod leaves the others as they are, and reaches all projects that have it', async ($, on) => {
+  const { ran, clock, store, web, versions } = github(on, { 'mod-dock': '1.1.0', clock: '1.0.0', timer: '1.10.0' })
+  await $.session.start(START)
+  const band = await $.ui.mount(BAND)
+  await clock.advance(2000)
+  expect(await gearOf(band)).toBe('Settings: update available')
+  expect((await band.findAll({ type: 'Svg' })).at(-1).props.source).toContain('<circle')
+  expect(ran).toEqual([]) // looking changes nothing
+  const count = web.asked.length
+  const age = async (ms: number) => {
+    for (const [key, one] of [...store] as [string, any][]) if (key.startsWith('update:')) store.set(key, { ...one, at: one.at - ms })
+    await clock.advance(4000)
+  }
+  await age(86_400_000)
+  expect(web.asked.length).toBe(count * 2) // once a day
+  await age(3_600_000)
+  expect(web.asked.length).toBe(count * 2)
+  const ui = await $.ui.mount(PANE)
+  expect((await said(ui)).filter((text: string) => text === 'Update').length).toBe(2)
+  await ui.press({ key: 'open-clock' })
+  expect(await shows(ui, 'Up to date')).toBeTruthy()
+  expect(await shows(ui, 'Version 1.0.0, checked 1 hour ago')).toBeTruthy()
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-timer' })
+  expect(await shows(ui, 'Version 1.10.0, you have 1.8.0')).toBeTruthy()
+  await ui.press({ key: 'update' })
+  expect(ran).toEqual(['marketplace update shop', 'update timer@shop --scope local', 'update timer@shop --scope local'])
+  expect(versions('timer@shop')).toEqual(['1.10.0', '1.10.0', '1.0.0'])
+  expect(versions('mod-dock@shop')).toEqual(['1.0.0'])
+  expect(await shows(ui, 'Up to date')).toBeTruthy()
+  await ui.press({ key: 'back' })
+  expect((await said(ui)).filter((text: string) => text === 'Update').length).toBe(1)
+  expect(await gearOf(band)).toBe('Settings: update available')
+  await ui.press({ key: 'open-mod-dock' }) // the toolbar itself goes the same way
+  await ui.press({ key: 'update' })
+  expect(versions('mod-dock@shop')).toEqual(['1.1.0'])
+  expect(await gearOf(band)).toBe('Settings')
+  await ui.unmount()
+  await band.unmount()
+})
+
+test('an update that fails says so and leaves the version, and can be tried again', async ($, on) => {
+  const { flags, versions } = github(on, { 'mod-dock': '1.0.0', clock: '2.0.0', timer: '1.9.0' })
+  const ui = await open($, 'clock')
+  await ui.press({ key: 'check' })
+  flags.isBroken = true
+  await ui.press({ key: 'update' })
+  expect(await shows(ui, /could not be updated/)).toBeTruthy()
+  expect(versions('clock@shop')).toEqual(['1.0.0'])
+  flags.isBroken = false
+  await ui.press({ key: 'update' })
+  expect(await shows(ui, /could not be updated/)).toBeFalsy()
+  expect(await shows(ui, 'Version 2.0.0, checked just now')).toBeTruthy()
+  await ui.unmount()
+})
+
+test('a check that finds nothing says why, and a later one goes on', async ($, on) => {
+  const { web, online, ran } = github(on, { 'mod-dock': '1.0.0', clock: '1.0.0', timer: '1.9.0' })
+  const ui = await open($, 'clock')
+  expect(await shows(ui, 'Not checked for updates yet')).toBeTruthy()
+  web.isOffline = true
+  await ui.press({ key: 'check' })
+  expect(await shows(ui, 'Could not check for updates')).toBeTruthy()
+  expect(await shows(ui, 'No connection to GitHub.')).toBeTruthy()
+  web.isOffline = false
+  for (const [status, version, problem] of [[404, '1.0.0', /may be private or gone/], [500, '1.0.0', /no proper answer/], [200, '<b>9</b>', /no version number/]] as const) {
+    web.status = status
+    online.clock = version
+    await ui.press({ key: 'check' })
+    expect(await shows(ui, problem)).toBeTruthy()
+  }
+  online.clock = '1.0.0'
+  await ui.press({ key: 'check' })
+  expect(await shows(ui, 'Up to date')).toBeTruthy()
+  expect(ran).toEqual([])
+  await ui.unmount()
+})
+
+test('a mod read from a folder on this computer is never looked up', async ($, on) => {
+  const { put, clock } = shop(on, { 'clock@shop': [{ scope: 'user', version: '0.1.0' }] })
+  const asked: string[] = []
+  on('http.fetch', (_: any, { url }: any) => (asked.push(url), { value: { status: 404, ok: false, headers: {}, text: '' } }))
+  put('C:/shop/clock/.claude-plugin/plugin.json', { version: '0.3.0' })
+  await $.session.start(START)
+  const band = await $.ui.mount(BAND)
+  await clock.advance(2000)
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'open-clock' })
+  expect(await said(ui)).toContain('Your own version')
+  expect(await shows(ui, /^Version 0\.3\.0, read from a folder/)).toBeTruthy()
+  expect((await buttons(ui)).some((one: any) => one.key === 'check' || one.key === 'update')).toBe(false)
+  expect(asked).toEqual([])
+  await ui.unmount()
+  await band.unmount()
+})
+
+test('versions are compared by their numbers', async () => {
+  for (const [one, other] of [['1.10.0', '1.9.0'], ['2.0.0', '2.0.0-beta.2'], ['1.0.0-beta.10', '1.0.0-beta.9'], ['v1.1', '1.0.9']] as const) {
+    expect(isNewer(one, other)).toBe(true)
+    expect(isNewer(other, one)).toBe(false)
+  }
+  expect(isNewer('1.0', '1.0.0')).toBe(false)
+})
+
+test('a mod listed as a part of the same repository is offered, one of another repository is not', async ($, on) => {
+  const { put, ran } = github(on, {})
+  const part = (name: string, repo: string) => ({ name, source: { source: 'git-subdir', url: `https://github.com/${repo}.git`, path: name } })
+  put('C:/shop/.claude-plugin/marketplace.json', { plugins: [part('mod-dock', 'me/mods'), part('watch', 'me/mods'), part('stranger', 'you/mods')] })
+  await $.session.start(START)
+  expect(await run($)).toBe('Watch: off\nClock: on\nTimer: off')
+  await run($, 'watch')
+  expect(ran).toEqual(['install watch@shop --scope local'])
 })
