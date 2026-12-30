@@ -697,15 +697,15 @@ test('an update of one mod leaves the others as they are, and reaches all projec
     for (const [key, one] of [...store] as [string, any][]) if (key.startsWith('update:')) store.set(key, { ...one, at: one.at - ms })
     await clock.advance(4000)
   }
-  await age(86_400_000)
-  expect(web.asked.length).toBe(count * 2) // once a day
   await age(3_600_000)
+  expect(web.asked.length).toBe(count * 2) // once an hour
+  await age(3_500_000)
   expect(web.asked.length).toBe(count * 2)
   const ui = await $.ui.mount(PANE)
   expect((await said(ui)).filter((text: string) => text === 'Update').length).toBe(2)
   await ui.press({ key: 'open-clock' })
   expect(await shows(ui, 'Up to date')).toBeTruthy()
-  expect(await shows(ui, 'Version 1.0.0, checked 1 hour ago')).toBeTruthy()
+  expect(await shows(ui, 'Version 1.0.0, checked just now')).toBeTruthy()
   await ui.press({ key: 'back' })
   await ui.press({ key: 'open-timer' })
   expect(await shows(ui, 'Version 1.10.0, you have 1.8.0')).toBeTruthy()

@@ -28,7 +28,7 @@ The [main page](../README.md#install) also has the steps for the desktop app.
 
 The toolbar reads Claude's own lists of installed plugins and changes them only by running `claude plugin install`, `uninstall`, `disable`, `update` and `marketplace update`. It takes mods off those lists and never deletes a mod's source files. Switching takes a few seconds, and waits while Claude is answering.
 
-To look for updates, it reads the version numbers of your installed mods from GitHub (`raw.githubusercontent.com`), about once a day and when you open the settings. It sends nothing about you or your projects. Only mods in public GitHub repositories that have a version number can be checked.
+To look for updates, it reads the version numbers of your installed mods from GitHub (`raw.githubusercontent.com`), about once an hour while Claude is open and when you open the settings. It sends nothing about you or your projects. Only mods in public GitHub repositories that have a version number can be checked.
 
 ## For mod authors
 

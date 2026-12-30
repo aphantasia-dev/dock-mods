@@ -140,7 +140,7 @@ let leaving: { name: string; isAll: boolean; isBusy?: boolean; isGone?: boolean;
 let news = new Map<string, News>()
 const checking = new Set<string>()
 const updating = new Set<string>()
-const DAY_MS = 86_400_000
+const HOUR_MS = 3_600_000
 const SOON_MS = 300_000 // GitHub itself gives the same answer that long
 
 let queue: Promise<unknown> = Promise.resolve()
@@ -189,7 +189,7 @@ const lookUp = async ($: EngineInterface, ids: string[], age: number) => {
   const now = await $.clock.now()
   const due = ids.filter(id => {
     const one = news.get(id)
-    return one && !one.isFolder && !checking.has(id) && Math.abs(now - (one.at ?? -DAY_MS)) >= age
+    return one && !one.isFolder && !checking.has(id) && Math.abs(now - (one.at ?? -HOUR_MS)) >= age
   })
   if (due.length === 0) return
   for (const id of due) checking.add(id)
@@ -329,7 +329,7 @@ const setUsual = async ($: EngineInterface, names: string[]) => {
 
 const tick = async ($: EngineInterface) => {
   await load($)
-  if (isDrawn) void lookUp($, [...news.keys()], DAY_MS)
+  if (isDrawn) void lookUp($, [...news.keys()], HOUR_MS)
   await catchUp($)
 }
 
