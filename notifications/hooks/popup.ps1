@@ -41,7 +41,7 @@ $chat = if ($notice.chat -and -not $notice.isPreview) { $notice.chat } else { '-
 $overlay = [Native.Window]::Tell("$(if ($notice.isWaiting) { 'waits' } else { 'ended' }) $chat")
 if (($overlay -band 255) -eq 2) { 'in front'; exit }
 $mods = ($overlay -shr 8) -band 255; $key = $overlay -shr 16
-$keys = @(if ($key) { if ($mods -band 2) { 'Ctrl' }; if ($mods -band 4) { 'Shift' }; if ($mods -band 1) { 'Alt' }; "$([Windows.Forms.Keys]$key)" })
+$keys = @(if ($key) { if ($mods -band 2) { 'Ctrl' }; if ($mods -band 4) { 'Shift' }; if ($mods -band 1) { 'Alt' }; "$([Windows.Forms.Keys]$key)" -replace '^D(?=\d$)' }) # 1 is D1
 $high = if ($keys) { 124 } else { 96 }
 
 # Each window holds a place until it is gone, so the next one goes below or above it. A preview takes the place of the last one.
