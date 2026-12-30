@@ -9,6 +9,8 @@ import type { Look } from './overlay'
 import { checkPanel, GEAR, go, look, open, opener, PANEL, SELF, share, startPanel, topRow } from './panel'
 import { forgetSettings, parse, readSettings, saveSetting } from './settings'
 import type { Field, Settings, Value } from './settings'
+import { heldKeys, hearKeys, tellKeys } from './listen'
+import { make as keyField } from './keys'
 import { make as slider } from './slider'
 import { check, hasUpdate, newsOf, updateMod, versionIn } from './updates'
 import type { News } from './updates'
@@ -33,9 +35,10 @@ let opened = 0 // when the settings were opened last
 // `rests` is for a mod that does nothing while its name is in this mod's `off`. Turned off it stays loaded for
 // SLEEP_MS, and is back at once until then: the app loads and unloads mods once a minute at most.
 // `sliders` are its settings that are a number with `min` and `max` and are set with a slider.
+// `keys` are its settings that are keys to press together, such as Ctrl+Shift+Space.
 // `test` says what its test button shows. The mod hears of a press, and of each changed setting, in this mod's `tested`.
 // `groups` puts its settings under headings: the heading, and the names of the settings below it.
-type Card = { icon?: string; path?: string; label?: string; partOf?: string; everywhere?: boolean; rests?: boolean; sliders?: Record<string, { step?: number; unit?: string }>; test?: string; groups?: Record<string, string[]> }
+type Card = { icon?: string; path?: string; label?: string; partOf?: string; everywhere?: boolean; rests?: boolean; sliders?: Record<string, { step?: number; unit?: string }>; keys?: string[]; test?: string; groups?: Record<string, string[]> }
 const cards = new Map<string, Card>()
 const cardFrom = new Map<string, string>() // the folder it was read in, which is another one after an update
 const ownerOf = (name: string) => cards.get(name)?.partOf ?? name
@@ -582,7 +585,7 @@ const tryOut = ($: EngineInterface, { id, values }: Settings) => {
   const name = id.split('@')[0]!
   if (cards.get(name)?.test) return $.state.set({ plugin: 'mod-dock', key: 'tested' }, { name, values })
 }
-const moved = new Map<string, (value: number) => unknown>() // what a slider does, by its key
+const moved = new Map<string, (value: Value) => unknown>() // what a slider or a field for keys does, by its key
 
 const set = async ($: EngineInterface, settings: Settings, key: string, value: Value) => {
   const { id, values } = settings
@@ -592,6 +595,14 @@ const set = async ($: EngineInterface, settings: Settings, key: string, value: V
     if (problem) note = { of: key, text: problem, isError: true }
     else await tryOut($, { ...settings, values: { ...values, [key]: value } })
   }
+  $.ui.invalidate('ui.render')
+}
+
+// A key one types with is the person's to choose, but it is good to know what it means.
+const setKeys = async ($: EngineInterface, settings: Settings, key: string, value: Value) => {
+  await set($, settings, key, value)
+  if (note || !/^(Shift\+)?([A-Z0-9]|Space|Up|Down|Left|Right|Home|End|Delete)$/.test(String(value))) return
+  note = { of: key, text: `${String(value).replace('+', ' + ')} now works only for this, so you cannot type with it anywhere.`, isError: false }
   $.ui.invalidate('ui.render')
 }
 
@@ -673,7 +684,7 @@ let hasNames = true
 
 const hear = async ($: EngineInterface, e: any, next: any) => {
   const move = moved.get(e.element)
-  if (!move || typeof e.data !== 'number') return next(e)
+  if (!move || (typeof e.data !== 'number' && typeof e.data !== 'string')) return next(e)
   await move(e.data)
   return {}
 }
@@ -882,6 +893,8 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
   const { fields, hidden, values } = settings
   const { groups, loose } = grouped(at, fields)
   const isSlider = (key: string, { type, min, max }: Field) => type === 'number' && min !== undefined && max !== undefined && cards.get(at)?.sliders?.[key] !== undefined
+  const keys = cards.get(at)?.keys
+  const isKeys = (key: string, { type, options }: Field) => type === 'string' && !options?.length && Array.isArray(keys) && keys.includes(key)
   const control = (key: string, field: Field) => {
     const title = field.title ?? key
     const value = values[key]
@@ -902,6 +915,14 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
         </Box>
       )
     }
+    if (isKeys(key, field)) {
+      moved.set(`keys-${key}`, said => hearKeys($, at, String(said), keys => setKeys($, settings, key, keys)))
+      return (
+        <Box flexShrink={0}>
+          <Client key={`keys-${key}`} module="./keys.tsx" width={20} height={1.5} props={{ value: String(value ?? ''), ...heldKeys() }} />
+        </Box>
+      )
+    }
     return (
       <Box flexShrink={0}>
         <Select key={title} options={field.options!.map(value => ({ value }))} value={String(value)} onSelect={picked => set($, settings, key, picked)} />
@@ -910,7 +931,7 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
   }
   const row = ([key, field]: [string, Field]) => {
     const title = field.title ?? key
-    const isTyped = field.type !== 'boolean' && !field.options?.length && !isSlider(key, field)
+    const isTyped = field.type !== 'boolean' && !field.options?.length && !isSlider(key, field) && !isKeys(key, field)
     const said = note?.of === key && note
     return (
       <Box key={`row-${key}`} flexDirection="column" rowGap={0.6} paddingX={1.4} paddingY={1}>
@@ -1129,7 +1150,7 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
 // Once more for the game overlay: see overlay.ts.
 const drawOver = async ($: EngineInterface, look: Look) => {
   for (const said of take($, look)) void hear($, said, none).catch(() => undefined)
-  if (look.isOpen) await send($, look, { Pane: await drawPane($, eventOf('Pane', look, { 'slider.tsx': slider }), none), AbovePrompt: await drawRow($, eventOf('AbovePrompt', look), none) })
+  if (look.isOpen) await send($, look, { Pane: await drawPane($, eventOf('Pane', look, { 'slider.tsx': slider, 'keys.tsx': keyField }), none), AbovePrompt: await drawRow($, eventOf('AbovePrompt', look), none) })
 }
 
 export const register: Register = (on, options) => {
@@ -1162,6 +1183,11 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.message', hear)
+  on('state.set', { key: 'heldKeys' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    $.clock.after(0, () => void tellKeys($, e.plugin, e.value).catch(() => undefined))
+    return set
+  })
 
   // The same without the row, which the app hides while it asks something.
   on('command.run', { command: 'mods' }, async ($, e) => {

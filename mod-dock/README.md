@@ -60,6 +60,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 - `everywhere`: `true` makes its icon one switch for all projects.
 - `rests`: `true` if the mod does nothing while its name is in the toolbar's `off` value. The toolbar then hides it first and unloads it once it has been off for 5 minutes. Until then it is back at once, while the app loads and unloads mods at most once a minute.
 - `sliders`: settings to draw as a slider, such as `{ "volume": { "step": 5, "unit": "%" } }`. Each has to be a `number` with `min` and `max` in your `userConfig`.
+- `keys`: a list of settings that are keys to press together, such as `["open"]`. Each has to be a `string` in your `userConfig`, and holds text such as `Ctrl+Shift+Space`, `Alt+O` or `F9`: one key, alone or with any of Ctrl, Shift and Alt. Claude tells of no key that is let go, so the first complete keys pressed count. If your mod can hear more, it can say what is held: see `wantsKeys` in [the types](types/index.d.ts).
 - `test`: adds a **Test** button to your settings page, with this text beside it. Pressing it, or changing a setting, writes `{ name, values }` to this mod's state `tested`, which your mod hears with a hook on `state.set` for `{ plugin: 'mod-dock', key: 'tested' }`.
 - `partOf`: the name of another mod that this one belongs to. One icon then switches both.
 - `groups`: headings for the settings page, each with the names of the `userConfig` options below it.

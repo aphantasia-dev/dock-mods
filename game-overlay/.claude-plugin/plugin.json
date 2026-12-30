@@ -1,7 +1,23 @@
 {
   "name": "game-overlay",
-  "version": "0.4.1",
+  "version": "0.6.0",
   "description": "Your Claude chats over a game or any other program, opened with Ctrl+Shift+Space",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "smoothness": {
+      "type": "number",
+      "title": "Smoothness",
+      "description": "How slowly the overlay fades in and out. At 0% it is there and gone at once.",
+      "min": 0,
+      "max": 100,
+      "default": 30
+    },
+    "keys": {
+      "type": "string",
+      "title": "Keys",
+      "description": "Click, hold the key or keys you want, then let go.",
+      "default": "Ctrl+Shift+Space"
+    }
+  }
 }

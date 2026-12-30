@@ -7,8 +7,11 @@ export type Room = { columns: number; rows: number; barColumns: number; isFocuse
 // or null. It is emptied when the window closes, and `opened` is another one after that.
 export type Look = Room & { isOpen: boolean; folder: string; opened: string; acts: Act[] }
 
+// What is held while the settings ask for keys: see `wantsKeys` in the toolbar's types.
+export type Held = { id: string; held: string; isShort: boolean; isDone: boolean }
+
 declare module 'claude-code' {
   interface PluginState {
-    'game-overlay': { look: Look }
+    'game-overlay': { look: Look; heldKeys: Held }
   }
 }

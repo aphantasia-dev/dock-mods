@@ -1,6 +1,6 @@
 # Overlay (`game-overlay`)
 
-Your Claude chats over a game or any other program, for the Code tab of the Claude desktop app. **Ctrl+Shift+Space** opens it, and the same keys take you back to the game.
+Your Claude chats over a game or any other program, for the Code tab of the Claude desktop app. **Ctrl+Shift+Space** opens it, and the same keys take you back to the game. You can choose other keys.
 
 ![The overlay over a game: chats on the left, the chat in the middle, cards on the right and the mod switches below](../docs/overlay.png)
 
@@ -12,7 +12,7 @@ Your Claude chats over a game or any other program, for the Code tab of the Clau
 - **Your mods:** [Cards](../project-cards), [Notes](../project-notes) and the [toolbar](../mod-dock) work there as they do in Claude, if you have them.
 - **With [Notifications](../notifications)**, the popup shows the keys, and they open the chat it tells you about.
 
-**Esc** or a click beside the overlay closes it too.
+Only the keys and the **back to the game** button at the bottom close it, so a stray click or Esc does not.
 
 ## Install
 
@@ -24,12 +24,26 @@ claude plugin install game-overlay --marketplace aphantasia-dev/dock-mods
 
 The [main page](../README.md#install) also has the steps for the desktop app.
 
+## Settings
+
+With the [toolbar](../mod-dock), click its gear, then **Overlay**:
+
+- **Smoothness:** how slowly the overlay fades in and out, from 0% (at once) to 100%. When it fades out, the game has your keyboard and mouse back already.
+- **Keys:** click the field, hold the key or keys you want, such as `F9`, `Alt+O` or `Ctrl+Shift+Space`, and let go. The field shows what you hold, and nothing counts until all keys are let go. A click or Esc keeps the old ones. They then work only for the overlay, so with a letter alone you could not type that letter any more.
+
+Without the toolbar, type these into the message box:
+
+- `/overlay` shows both settings.
+- `/overlay keys ctrl+alt+o` or `/overlay smoothness 50` changes one.
+
+If another program already has the keys you choose, the overlay keeps the ones it had and tells you.
+
 ## Good to know
 
 - 64-bit Windows with an Intel or AMD processor only. It uses Microsoft Edge WebView2, which is part of Windows 11 and of most Windows 10 computers. On macOS and Linux it does nothing.
 - Claude has to be open. A chat that is asleep has to be opened once in Claude first.
 - A game in exclusive fullscreen may hide it. Choose borderless or windowed fullscreen in the game's settings.
-- While the overlay is on, no other program gets Ctrl+Shift+Space. The keys cannot be changed yet.
+- While the overlay is on, no other program gets its keys.
 - It sends nothing anywhere. While it is open, the chat it shows is kept in Claude's plugin folder on your computer and deleted when you close it. The list of your chats' names stays there, and a short log of when the overlay opened and over which program.
 
 The window is the PowerShell script `hooks/overlay.ps1`. The two programs in `hooks/parts` are Microsoft's own, signed and unchanged, from the package [Microsoft.Web.WebView2 1.0.4443.33](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4443.33), under the license beside them.

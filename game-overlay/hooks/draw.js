@@ -147,12 +147,18 @@ function startClient(node) {
   const point = type => e => {
     if (!on.pointer) return
     const box = node.getBoundingClientRect(), { x, y } = units(), fine = { x: (e.clientX - box.left) / x, y: (e.clientY - box.top) / y }
-    if (type === 'down') { e.preventDefault(); node.setPointerCapture(e.pointerId) }
+    if (type === 'down') { e.preventDefault(); node.setPointerCapture(e.pointerId); if (on.key) node.focus({ preventScroll: true }) } // the click gives no focus by itself then
     const button = type === 'move' ? e.buttons & 1 ? 'left' : undefined : ['left', 'middle', 'right'][e.button]
     on.pointer({ type, x: Math.floor(fine.x), y: Math.floor(fine.y), fine, ...(button && type !== 'enter' && type !== 'leave' && { button }) })
   }
   for (const type of ['down', 'move', 'up', 'enter', 'leave']) node.addEventListener(`pointer${type}`, point(type))
-  node.addEventListener('keydown', e => { const key = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' }[e.key]; if (key && on.key) { e.preventDefault(); on.key({ key }) } })
+  // As Claude hands them on, and F1 to F12 as well.
+  const NAMES = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', Enter: 'return', Backspace: 'backspace', Delete: 'delete', ' ': 'space' }
+  node.addEventListener('keydown', e => {
+    const key = NAMES[e.key] ?? (/^F\d+$/.test(e.key) ? e.key.toLowerCase() : [...e.key].length === 1 ? e.key : undefined)
+    if (e.target !== node || !key || !on.key) return
+    e.preventDefault(); on.key({ key, ...(e.ctrlKey && { ctrl: true }), ...(e.shiftKey && { shift: true }), ...((e.metaKey || e.altKey) && { meta: true }) })
+  })
   new ResizeObserver(soon).observe(node)
   node.start = p => {
     if (p.source !== source) { timers.forEach(clearInterval); timers = []; on = {}; draw = new Function('h', `return (${source = p.source})()`)(h) }

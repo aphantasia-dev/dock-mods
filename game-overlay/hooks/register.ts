@@ -1,11 +1,16 @@
 import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import type { Act, Look, Room } from '../types'
+import { listen, parse, readJson } from './listen'
+import { filesOf, readSettings, runSettings } from './settings'
 
 // Every open chat runs this. The window is one program for all of them, and they talk through files in the mod's own data folder:
 //   here/<chat>          renewed by each chat, so that the window knows who is there and ends when nobody is
 //   window, version      renewed by the window; the version it should have, so that an old one makes room
-//   open.json            by the window: whether it is open, the chat to show, and the chat that fetches the list
+//   settings.json        what the person set, as soon as it is saved: the mod itself starts anew with that only a while later
+//   open.json            by the window: whether it is open, the chat to show, the chat that fetches the list, and the keys that were
+//                        wanted and that another program has
+//   ask.json, held.json  while the settings ask for keys, by the chat they are open in; what is held then, by the window
 //   list.json            by that one chat
 //   chats/<chat>.json    by the chat shown
 //   chats/<chat>.commands.json  the skills and commands it can run
@@ -28,10 +33,8 @@ type Self = { entrypoint?: string; hostSessionId?: string }
 type Ask = { id: string; tool: string; input: unknown }
 type Wish = { text?: unknown; at?: number; answer?: unknown; allow?: unknown; answers?: unknown; room?: Room; acts?: Act[] }
 type Row = { me?: string; claude?: string; steps?: string[] }
-type Open = { isOpen?: boolean; opened?: string; chosen?: string; leader?: string }
+type Open = { isOpen?: boolean; opened?: string; chosen?: string; leader?: string; taken?: string }
 
-const parse = (text: string | undefined) => { try { return JSON.parse(text ?? '') } catch { return undefined } } // half written, or none
-const readJson = async ($: EngineInterface, path: string) => parse(await $.fs.read(path).then(String, () => undefined))
 const isFresh = async ($: EngineInterface, path: string) => {
   const mtimeMs = await $.fs.stat(path).then(stat => stat.mtimeMs, () => -Infinity)
   return (await $.clock.now()) - mtimeMs < GONE_MS
@@ -45,6 +48,16 @@ const findSelf = async ($: EngineInterface): Promise<Self | undefined> => {
     if (one?.sessionId === id) return one
   }
   return undefined
+}
+
+const KEYS = 'Ctrl+Shift+Space'
+// Keys as the window takes them: one, alone or with any of Ctrl, Shift and Alt.
+const keysOf = (typed: string) => {
+  const parts = typed.toLowerCase().split('+').map(part => part.trim())
+  const key = parts.pop()!
+  const held = ['ctrl', 'shift', 'alt'].filter(one => parts.includes(one))
+  if (held.length !== parts.length || !/^([a-z0-9]|f([1-9]|1[0-2])|space|tab|up|down|left|right|home|end|delete)$/.test(key)) return undefined
+  return [...held, key].map(one => one[0]!.toUpperCase() + one.slice(1)).join('+')
 }
 
 // What the person typed, without what the app adds for the model.
@@ -86,6 +99,7 @@ const fetchList = async ($: EngineInterface) => {
   return all.filter(one => !one.isArchived && !one.sideChat).map(toEntry).sort((a, b) => b.at - a.at)
 }
 
+let folder: string | undefined
 let isWorking = false
 let problem = ''
 let isShared = false // the window can show this chat
@@ -117,6 +131,7 @@ const run = async ($: EngineInterface) => {
   const data = `${(await $.process.hookEnv()).CLAUDE_PLUGIN_DATA!.replaceAll('\\', '/')}/live`
   const version = String((await readJson($, `${$.plugin.root}/.claude-plugin/plugin.json`))?.version)
   isShared = true
+  folder = data
   const written = new Map<string, string>()
   let opened: string | undefined
   const write = async (path: string, value: unknown) => {
@@ -125,6 +140,16 @@ const run = async ($: EngineInterface) => {
     await $.fs.write(`${data}/${path}`, text)
     written.set(path, text)
   }
+
+  let savedAt: number | undefined | null = null
+  const passSettings = async () => {
+    const at = await $.fs.stat((await filesOf($)).path).then(stat => stat.mtimeMs, () => undefined)
+    if (at === savedAt) return
+    const { values } = await readSettings($)
+    await write('settings.json', { smoothness: Number(values.smoothness), keys: keysOf(String(values.keys)) ?? KEYS })
+    savedAt = at
+  }
+  let taken: string | undefined
 
   // One chat starts the window for all, the first by name of those that are there.
   const startWindow = async () => {
@@ -209,12 +234,15 @@ const run = async ($: EngineInterface) => {
   void follow().catch(() => undefined)
 
   for (let tick = 0; ; tick++) {
+    await passSettings().catch(error => $.ui.log(String(error), { to: 'debug' }))
     try {
       if (tick % HERE_TICKS === 0) await $.fs.write(`${data}/here/${me}`, '')
       if (tick % HERE_TICKS === 2) await startWindow() // after the others had time to say that they are there
       const open: Open | undefined = await readJson($, `${data}/open.json`)
       if (open?.opened !== opened) written.clear() // the window forgets a chat when it closes
       opened = open?.opened
+      if (open?.taken && taken !== undefined && open.taken !== taken) $.ui.toast(`${open.taken} is taken by another program. The overlay keeps its keys.`)
+      taken = open?.taken ?? ''
       isShown = open?.isOpen === true && open.chosen === me
       if (open?.isOpen) {
         if (open.leader === me && tick % LIST_TICKS === 0) {
@@ -237,8 +265,16 @@ const run = async ($: EngineInterface) => {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    await $.command.register({ name: 'overlay', description: 'Show or change how the overlay opens and its keys', argumentHint: '[setting value]', immediate: true }).catch(() => undefined) // another mod can have the name
     void run($).catch(() => undefined)
     return started
+  })
+  // The settings without the toolbar.
+  on('command.run', { command: 'overlay' }, async ($, e) => {
+    const typed = /^\s*keys\s+(\S.*)$/i.exec(e.args)?.[1]
+    const keys = typed === undefined ? undefined : keysOf(typed)
+    if (typed !== undefined && !keys) return { text: `Keys cannot be "${typed.trim()}". Take one key, alone or with any of Ctrl, Shift and Alt: a letter, a number, F1 to F12, Space, Tab, an arrow key, Home, End or Delete. Such as:\n/overlay keys ${KEYS}` }
+    return { text: (await runSettings($, 'overlay', keys ? `keys ${keys}` : e.args.trim().toLowerCase() === 'settings' ? '' : e.args)).text }
   })
   on('classic.PermissionRequest', async ($, e, next) => {
     // A plan and a call while planning need Claude's own dialog, and a question to the person has its own way below.
@@ -292,6 +328,11 @@ export const register: Register = on => {
   on('state.set', async ($, e, next) => {
     const set = await next(e)
     isNew = true
+    return set
+  })
+  on('state.set', { key: 'wantsKeys' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    if (folder) void listen($, folder, e.value?.name === $.plugin.name ? String(e.value.id) : '').catch(error => $.ui.log(String(error), { to: 'debug' }))
     return set
   })
   // A card used in the window goes into the message box there.

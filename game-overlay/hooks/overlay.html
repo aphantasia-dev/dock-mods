@@ -10,6 +10,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 button:focus-visible, textarea:focus-visible { outline: 2px solid #7aa7e8; outline-offset: 1px; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .soft { color: var(--soft); }
+#back { font: inherit; background: none; border: 0; border-radius: 6px; padding: 4px; cursor: pointer; white-space: nowrap; } #back:hover { color: var(--text); }
 .grow { flex: 1; min-width: 0; }
 
 #stage { position: absolute; inset: 0 16px 110px; display: flex; gap: 16px; align-items: center; justify-content: center; }
@@ -119,7 +120,7 @@ kbd { font: 12px "Segoe UI", sans-serif; background: var(--raised); border: 1px 
   <span class="split"></span>
   <div id="bars"></div>
   <span class="split"></span>
-  <span class="soft"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd>&nbsp; back to the game</span>
+  <button class="soft" id="back"></button>
 </nav>
 
 <script src="draw.js"></script>
@@ -358,7 +359,12 @@ $('text').onkeydown = e => {
 }
 $('send').onclick = send; $('open').onclick = openThere
 document.querySelectorAll('[data-hides]').forEach(one => { one.onclick = () => { const piece = $(one.dataset.hides); piece.hidden = !piece.hidden; one.classList.toggle('on', !piece.hidden) } })
-document.onkeydown = e => { if (e.key === 'Escape') host?.postMessage('close') }
+// Only the keys and this button go back: Esc and a click beside the pieces happen too easily.
+$('back').onclick = () => host?.postMessage('close')
+function drawKeys({ keys, taken }) {
+  $('back').replaceChildren(...keys.split('+').flatMap(one => [element('kbd', '', one), ' ']), `\u00a0${taken ? `back to the game (${taken.replaceAll('+', ' ')} is taken by another program)` : 'back to the game'}`)
+}
+drawKeys({ keys: 'Ctrl+Shift+Space' })
 
 // The window is cut to the pieces, so that the game shows between them.
 let last = ''
@@ -373,6 +379,7 @@ host?.addEventListener('message', e => {
   const at = e.data.indexOf('\n'), kind = at < 0 ? e.data : e.data.slice(0, at)
   let value
   try { value = at < 0 ? undefined : JSON.parse(e.data.slice(at + 1)) } catch { return } // half written, the whole one comes next
+  if (kind === 'keys' && value.keys) drawKeys(value)
   if (kind === 'go' && value !== now) {
     if (!chats.some(one => one.id === value)) chats = [{ id: value, title: '', project: '', isLive: true, isNew: true, at: Date.now() }, ...chats] // newer than the list
     choose(value)

@@ -1104,6 +1104,48 @@ test('a number with a slider is dragged, and saved once when the pointer lets go
   await ui.unmount()
 })
 
+const keysField = async ($: any, on: any) => {
+  const heard = world(on, [mod('mod-dock'), mod('clock')], { clock: JSON.stringify({ keys: ['open'] }) })
+  heard.put('../clock/.claude-plugin/plugin.json', manifest('clock', { open: { type: 'string', title: 'Keys', default: 'Ctrl+Shift+Space' } }))
+  const ui = await open($, 'clock')
+  return {
+    ...heard,
+    ui,
+    saved: () => (heard.disk.has(SETTINGS) ? JSON.parse(heard.disk.get(SETTINGS)!.text).pluginConfigs.clock.options.open : undefined),
+    shown: async () => (await ui.findAll({ type: 'Text', in: 'keys-open' })).map((one: any) => one.text).join('+'),
+    press: (key: string, held = {}) => ui.key({ key, ...held, in: 'keys-open' }),
+    click: () => ui.pointer({ type: 'down', x: 2, y: 0, button: 'left', in: 'keys-open' }),
+  }
+}
+
+test('any key or keys are pressed after a click and saved, and it is said when one cannot type with them any more', async ($, on) => {
+  const { ui, clock, saved, shown, press, click } = await keysField($, on)
+  expect(await shown()).toBe('Ctrl+Shift+Space')
+  await press('o', { ctrl: true, shift: true }) // not clicked yet
+  expect(saved()).toBe(undefined)
+  await click()
+  expect(await shown()).toBe('Hold your keys')
+  await press('@', { ctrl: true, meta: true })
+  expect(await shown()).toBe('Not this, try another')
+  await press('O', { ctrl: true, meta: true })
+  expect(await shown()).toBe('Ctrl+Alt+O')
+  expect(saved()).toBe(undefined) // the mod can still say that it hears more
+  await clock.advance(400)
+  expect(saved()).toBe('Ctrl+Alt+O')
+  expect(await shown()).toBe('Ctrl+Alt+O')
+  await click()
+  await click()
+  expect(await shown()).toBe('Ctrl+Alt+O') // a second click gives up
+  for (const [key, held, is, isTold] of [['1', { ctrl: true }, 'Ctrl+1', false], ['o', {}, 'O', true], ['f9', {}, 'F9', false], ['C', { shift: true }, 'Shift+C', true]] as const) {
+    await click()
+    await press(key, held)
+    await clock.advance(400)
+    expect(saved()).toBe(is)
+    expect((await ui.findAll({ type: 'Text' })).some((one: any) => one.text.includes('cannot type with it'))).toBe(isTold)
+  }
+  await ui.unmount()
+})
+
 test('a mod is told to show its settings by the test button and by each change, but only while it is on', async ($, on) => {
   const told: unknown[] = []
   on('state.set', { plugin: 'mod-dock', key: 'tested' } as any, (_: any, e: any, next: any) => (told.push(e.value), next(e)))

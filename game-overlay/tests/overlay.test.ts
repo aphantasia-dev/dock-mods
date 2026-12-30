@@ -25,7 +25,7 @@ const world = (on: any, { me = 'local_b', entrypoint = 'claude-desktop', open = 
   })
   on('fs.read', (_: any, { path }: any) => {
     if (at(path).endsWith('/sessions/1.json')) return { value: JSON.stringify({ sessionId: 'one', entrypoint, hostSessionId: me }) }
-    if (at(path).endsWith('plugin.json')) return { value: '{"version":"1.2.3"}' }
+    if (at(path).endsWith('plugin.json')) return { value: JSON.stringify({ version: '1.2.3', userConfig: { smoothness: { type: 'number', title: 'Smoothness', min: 0, max: 100, default: 30 }, keys: { type: 'string', title: 'Keys', default: 'Ctrl+Shift+Space' } } }) }
     const one = disk.get(at(path))
     if (!one) throw new Error('ENOENT')
     onRead.get(at(path))?.()
@@ -54,7 +54,7 @@ test('a chat does nothing for a closed window but say that it is there', async (
   const { clock, disk, asked, started } = world(on)
   await start($)
   await clock.advance(5000)
-  expect([...disk.keys()].filter(one => one.startsWith(DATA)).sort()).toEqual([`${DATA}/here/local_b`, `${DATA}/version`])
+  expect([...disk.keys()].filter(one => one.startsWith(DATA)).sort()).toEqual([`${DATA}/here/local_b`, `${DATA}/settings.json`, `${DATA}/version`])
   expect(asked).toEqual([])
   expect(started).toEqual([{ OVERLAY_DATA: DATA, OVERLAY_VERSION: '1.2.3' }])
 })
@@ -198,4 +198,32 @@ test('the mods hear what the window shows and what is pressed there, also right 
   await clock.advance(5000)
   expect(heard).toHaveLength(told) // and quiet from then on
   expect([...disk.keys()].filter(one => one.includes('/inbox/'))).toEqual([])
+})
+
+const SETTINGS = 'C:/Users/me/.claude/settings.json'
+const saved = (options: object) => JSON.stringify({ pluginConfigs: { 'game-overlay': { options } } })
+
+test('the window gets the settings at the start and as soon as they are saved, and never keys that are none', async ($: any, on: any) => {
+  const { clock, disk, get } = world(on)
+  await start($)
+  await clock.advance(1500)
+  expect(get('settings.json')).toEqual({ smoothness: 30, keys: 'Ctrl+Shift+Space' })
+  const put = async (options: object) => { disk.set(SETTINGS, { text: saved(options), at: clock.now() }); await clock.advance(1500); return get('settings.json') }
+  expect(await put({ smoothness: 0, keys: 'alt + ctrl + o' })).toEqual({ smoothness: 0, keys: 'Ctrl+Alt+O' })
+  expect(await put({ smoothness: 100, keys: 'Ctrl+Shift' })).toEqual({ smoothness: 100, keys: 'Ctrl+Shift+Space' })
+})
+
+test('/overlay shows and changes the settings, and says why keys cannot be taken', async ($: any, on: any) => {
+  const { clock, disk } = world(on)
+  await start($)
+  await clock.advance(100)
+  const run = async (args: string) => (await $.command.run({ command: 'overlay', args })).text as string
+  const options = () => JSON.parse(disk.get(SETTINGS)!.text).pluginConfigs['game-overlay'].options
+  expect(await run('')).toContain('Smoothness: 30\nKeys: Ctrl+Shift+Space')
+  expect(await run('keys ctrl+alt+f9')).toBe('Keys: Ctrl+Alt+F9')
+  expect(await run('smoothness 0')).toBe('Smoothness: 0')
+  expect(options()).toEqual({ keys: 'Ctrl+Alt+F9', smoothness: 0 })
+  for (const right of ['C', 'Shift+C', 'Ctrl+C', 'F9', 'Shift+Tab', 'Alt+1']) expect(await run(`keys ${right}`)).toBe(`Keys: ${right}`)
+  for (const wrong of ['ctrl', 'ctrl+shift', 'ctrl+ctrl+c', 'ctrl+shift+enter', 'hello']) expect(await run(`keys ${wrong}`)).toContain(`Keys cannot be "${wrong}"`)
+  expect(options().keys).toBe('Alt+1')
 })
