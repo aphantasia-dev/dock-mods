@@ -1,0 +1,650 @@
+import { expect, mock, test } from 'claude-code/testing'
+import { register } from '../hooks/register'
+
+const START = { cwd: 'D:\\Game', surface: 'desktop', isInteractive: true } as const
+const BAND = {
+  plugin: 'mod-dock',
+  component: 'AbovePrompt',
+  surface: 'desktop',
+  requestId: 'above-prompt',
+  props: { hasSurvey: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 12 }, view: {} },
+} as const
+
+type Plugin = { name: string; scope: string; state: string }
+const mod = (name: string, scope = 'session', state = 'enabled'): Plugin => ({ name, scope, state })
+
+// Stands for the engine. The mods in here are made up: the dock must not know any.
+const world = (on: any, plugins: Plugin[], files: Record<string, string> = {}) => {
+  const clock = mock.clock(on)
+  const state = { root: 'D:\\Game', repo: null as null | string, plugins }
+  const store = new Map<string, unknown>()
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.keys', () => ({ value: [...store.keys()] }))
+  on('store.set', (_: any, e: any) => (store.set(e.key, e.value), { value: undefined }))
+  on('state.get', { plugin: 'engine' }, () => ({ value: { value: state.plugins, version: 1 } }))
+  // Whole paths first: the settings, the plugins from marketplaces, and what a mod lets the person set.
+  const disk = new Map<string, { text: string; version: number }>()
+  const put = (path: string, value: unknown) => disk.set(path, { text: typeof value === 'string' ? value : JSON.stringify(value), version: (disk.get(path)?.version ?? 0) + 1 })
+  const at = (path: string) => {
+    const whole = path.replaceAll('\\', '/')
+    return disk.get(whole) ?? [...disk].find(([name]) => name.startsWith('../') && whole.endsWith(name.slice(2)))?.[1]
+  }
+  const panes = { isOpen: false, isShown: true, did: [] as string[] }
+  on('ui.panes', () => ({ value: panes.isOpen ? [{ id: 'settings', title: 'Settings', isShown: panes.isShown, isFocused: false, isPlaced: true }] : [] }))
+  on('ui.open', (_: any, e: any) => (panes.did.push(`open ${e.id}`), (panes.isOpen = panes.isShown = true), { value: { isPlaced: true } }))
+  on('ui.close', (_: any, e: any) => (panes.did.push(`close ${e.id}`), (panes.isOpen = false), { value: undefined }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '7', CLAUDE_PLUGIN_DATA: 'C:\\Users\\me\\.claude\\plugins\\data\\mod-dock' } }))
+  on('fs.stat', (_: any, e: any) => {
+    const file = at(e.path)
+    if (!file) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: file.text.length, mtimeMs: 0, isLink: false, version: file.version } }
+  })
+  on('fs.write', (_: any, e: any) => {
+    const version = at(e.path)?.version ?? 0
+    if (e.ifVersion !== version) return { value: { isSet: false, version } }
+    put(e.path.replaceAll('\\', '/'), e.text)
+    return { value: { isSet: true, version: version + 1 } }
+  })
+  on('fs.read', (_: any, e: any) => {
+    const whole = at(e.path)
+    if (whole) return { value: whole.text }
+    const mod = /([^/\\]+)[/\\]hooks[/\\]hooks\.json$/.exec(e.path)?.[1]
+    if (mod !== undefined) {
+      if (mod.includes('skills')) throw new Error('no such file')
+      return { value: '{ "modules": ["./register.tsx"] }' }
+    }
+    const name = /([^/\\]+)[/\\]dock\.json$/.exec(e.path)?.[1] ?? ''
+    if (!(name in files)) throw new Error('no such file')
+    return { value: files[name] }
+  })
+  on('session.root', () => ({ value: state.root }))
+  on('session.repo', () => ({ value: state.repo === null ? null : { root: state.repo, remote: null, internal: false, name: null } }))
+  on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  return { clock, state, store, disk, put, panes }
+}
+// What the row's buttons say, and what is on their pictures: the letter, or `~` for lines of the mod's own.
+const buttons = async (ui: any) => (await ui.findAll({ type: 'Button' })).map((one: any) => one.props)
+const mods = async (ui: any) => {
+  const pictures = (await ui.findAll({ type: 'Svg' })).map((one: any) => one.props.source as string)
+  return (await buttons(ui))
+    .map(({ label }: any, at: number) => `${/<text[^>]*>(.*?)<\/text>/.exec(pictures[at]!)?.[1] ?? '~'} ${label}`)
+    .slice(0, -1)
+}
+const run = async ($: any, args = '') => (await $.command.run({ command: 'mods', args })).text
+
+test('shows the mods that are loaded, whatever they are, and no other plugins', async ($, on) => {
+  const { state } = world(on, [mod('mod-dock'), mod('big-clock'), mod('skills-only', 'user'), mod('some-skills'), mod('built', 'builtin'), mod('broken', 'session', 'failed'), mod('resting', 'session', 'disabled')])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await mods(ui)).toEqual(['B Big clock: on'])
+  await ui.unmount()
+  // One made later, one that was removed.
+  state.plugins = [mod('mod-dock'), mod('timer')]
+  const later = await $.ui.mount(BAND)
+  expect(await mods(later)).toEqual(['T Timer: on'])
+  await later.unmount()
+  state.plugins = [mod('mod-dock')]
+  const none = await $.ui.mount(BAND)
+  expect(await mods(none)).toEqual([])
+  await none.unmount()
+})
+
+test('a mod can bring its own icon, and its parts go with it', async ($, on) => {
+  world(on, [mod('clock'), mod('clock-face'), mod('torn')], { clock: '{"icon":"◷","label":"My clock"}', 'clock-face': '{"partOf":"clock"}', torn: '{"icon"' })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await mods(ui)).toEqual(['◷ My clock: on', 'T Torn: on'])
+  await ui.unmount()
+})
+
+test('a mod can bring lines of its own, and ones that are not right leave the letter', async ($, on) => {
+  const paths = { clock: 'M4 4l16 16', torn: '"/><script>', long: `M${'1 '.repeat(5000)}` }
+  world(on, Object.keys(paths).map(name => mod(name)), Object.fromEntries(Object.entries(paths).map(([name, path]) => [name, JSON.stringify({ path })])))
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await mods(ui)).toEqual(['~ Clock: on', 'T Torn: on', 'L Long: on'])
+  await ui.unmount()
+})
+
+test('a letter that means something in a picture is written out', async ($, on) => {
+  world(on, [mod('clock')], { clock: '{"icon":"<"}' })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await mods(ui)).toEqual(['&#60; Clock: on'])
+  await ui.unmount()
+})
+
+for (const [count, length] of [[12, 7000], [30, 2000], [60, 100]] as const)
+  test(`the row is there with ${count} mods that bring lines of ${length} letters`, async ($, on) => {
+    const names = Array.from({ length: count }, (_, at) => `m${at}`)
+    world(on, names.map(name => mod(name)), Object.fromEntries(names.map(name => [name, JSON.stringify({ path: 'M1 1'.repeat(length / 4) })])))
+    await $.session.start(START)
+    const ui = await $.ui.mount(BAND)
+    expect((await mods(ui)).length).toBe(count)
+    expect((await buttons(ui)).at(-1).key).toBe('settings')
+    await ui.unmount()
+  })
+
+test('an icon switches its mod, the gear shows the settings and puts them away', async ($, on) => {
+  const { panes } = world(on, [mod('clock')])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'mod-clock' })
+  expect(await mods(ui)).toEqual(['C Clock: off'])
+  await ui.press({ key: 'mod-clock' })
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'settings' })
+  panes.isShown = false // behind another one
+  await ui.press({ key: 'settings' })
+  expect(panes.did).toEqual(['open settings', 'close settings', 'open settings', 'open settings'])
+  expect(await mods(ui)).toEqual(['C Clock: on']) // the gear switches no mod
+  await ui.unmount()
+})
+
+for (const [iconSize, pixels] of [['Small', 22], ['Medium', 26], ['Large', 30], ['Huge', 26]] as const)
+  test(`the icons are ${pixels} pixels with the size ${iconSize}`, { options: { iconSize } }, async ($, on) => {
+    world(on, [mod('clock')])
+    await $.session.start(START)
+    const ui = await $.ui.mount(BAND)
+    expect((await ui.findAll({ type: 'Svg' }))[0].props).toMatchObject({ width: pixels, height: pixels })
+    expect(await ui.find({ type: 'Text', text: /Clock/ })).toBeTruthy()
+    await ui.unmount()
+  })
+
+test('without names nothing shows up under the pointer', { options: { names: false } }, async ($, on) => {
+  world(on, [mod('clock')])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.findAll({ type: 'Text' })).toEqual([])
+  expect(await mods(ui)).toEqual(['C Clock: on'])
+  await ui.unmount()
+})
+
+const PANE = { ...BAND, component: 'Pane', requestId: 'settings', props: { title: 'Settings', isFocused: true, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as const
+const SETTINGS = 'C:/Users/me/.claude/settings.json'
+const INSTALLED = 'C:/Users/me/.claude/plugins/installed_plugins.json'
+const manifest = (name: string, userConfig?: unknown) => ({ name, userConfig })
+const FIELDS = {
+  face: { type: 'string', title: 'Face', options: ['Round', 'Square'], default: 'Round' },
+  ticks: { type: 'boolean', title: 'Ticks', default: false },
+  hours: { type: 'number', title: 'Hours', min: 1, max: 24, default: 12 },
+  link: { type: 'string', title: 'Link', required: true },
+  token: { type: 'string', title: 'Token', sensitive: true },
+}
+const said = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((one: any) => one.text)
+const open = async ($: any, name?: string) => {
+  await $.session.start(START)
+  const ui = await $.ui.mount(PANE)
+  if (name) await ui.press({ key: `open-${name}` })
+  return ui
+}
+
+test('the settings list the toolbar and every mod there is, and each has a page of its own', async ($, on) => {
+  const { state, put } = world(on, [mod('mod-dock'), mod('clock'), mod('timer')], { clock: JSON.stringify({ groups: { Looks: ['ticks', 'gone'] } }) })
+  put('../clock/.claude-plugin/plugin.json', manifest('clock', FIELDS))
+  const ui = await open($)
+  expect((await buttons(ui)).map((one: any) => one.key)).toEqual(['open-mod-dock', 'open-clock', 'open-timer'])
+  expect(await said(ui)).toEqual(expect.arrayContaining(['Face, hours, link, looks', 'No settings', 'Mods']))
+  await ui.press({ key: 'open-clock' })
+  const words = await said(ui)
+  expect(words).toEqual(expect.arrayContaining(['Clock', 'Looks', 'Face', 'Ticks', 'Hours', 'Link', 'Not shown here: Token']))
+  expect((await ui.find({ type: 'Select' })).props.value).toBe('Round')
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-timer' })
+  expect(await ui.findAll({ type: 'Select' })).toEqual([])
+  state.plugins = [mod('mod-dock'), mod('clock')] // removed while its page is open
+  await ui.unmount()
+  const later = await $.ui.mount(PANE)
+  expect((await buttons(later)).map((one: any) => one.key)).toEqual(['open-mod-dock', 'open-clock'])
+  await later.unmount()
+})
+
+test('a setting is saved for its mod, and everything else in the file stays', async ($, on) => {
+  const { disk, put } = world(on, [mod('mod-dock'), mod('clock')])
+  put('../clock/.claude-plugin/plugin.json', manifest('clock', FIELDS))
+  put(SETTINGS, { theme: 'dark', pluginConfigs: { other: { options: { a: 1 } }, clock: { mcpServers: { x: {} }, options: { face: 'Square', token: 'kept' } } } })
+  const ui = await open($, 'clock')
+  const saved = () => JSON.parse(disk.get(SETTINGS)!.text)
+  expect((await ui.find({ type: 'Select' })).props.value).toBe('Square')
+  await ui.press({ key: 'ticks' })
+  await ui.select({ key: 'Face', value: 'Round' })
+  await ui.input({ key: 'Hours', text: ' 24 ', kind: 'submit' })
+  const all = { theme: 'dark', pluginConfigs: { other: { options: { a: 1 } }, clock: { mcpServers: { x: {} }, options: { face: 'Round', token: 'kept', ticks: true, hours: 24 } } } }
+  expect(saved()).toEqual(all)
+  for (const [key, text, problem] of [['Hours', '25', /24 at most/], ['Hours', '0', /at least 1/], ['Hours', 'x', /a number/], ['Hours', '', /a number/], ['Link', ' ', /cannot be empty/]] as const) {
+    await ui.input({ key, text, kind: 'submit' })
+    expect(await ui.find({ type: 'Text', text: problem })).toBeTruthy()
+  }
+  expect(saved()).toEqual(all)
+  await ui.unmount()
+})
+
+test('a mod from a marketplace is found by both of its names', async ($, on) => {
+  const { disk, put } = world(on, [mod('mod-dock'), mod('far', 'user')])
+  put(INSTALLED, { version: 2, plugins: { 'farther@shop': [{ installPath: 'C:\\plugins\\farther' }], 'far@shop': [{ installPath: 'C:\\plugins\\far' }] } })
+  put('C:/plugins/far/.claude-plugin/plugin.json', manifest('far', { ticks: FIELDS.ticks }))
+  await $.session.start(START)
+  const list = await $.ui.mount({ ...BAND, plugin: 'engine', component: 'AbovePromptList', props: { rows: [{ plugin: 'far', id: 'far' }] } } as any)
+  await list.unmount()
+  const ui = await open($, 'far')
+  await ui.press({ key: 'ticks' })
+  expect(JSON.parse(disk.get(SETTINGS)!.text)).toEqual({ pluginConfigs: { 'far@shop': { options: { ticks: true } } } })
+  await ui.unmount()
+})
+
+test('settings that cannot be read are never written over', async ($, on) => {
+  const { clock, disk, put } = world(on, [mod('mod-dock'), mod('clock')])
+  put('../clock/.claude-plugin/plugin.json', manifest('clock', FIELDS))
+  put(SETTINGS, '{ "theme": "dark", ')
+  const ui = await open($, 'clock')
+  const pressed = ui.press({ key: 'ticks' })
+  for (let i = 0; i < 6; i++) await clock.advance(100)
+  await pressed
+  expect(disk.get(SETTINGS)!.text).toBe('{ "theme": "dark", ')
+  expect(await ui.find({ type: 'Text', text: /could not be saved/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('off is kept for each project on its own', async ($, on) => {
+  const { clock, state, store } = world(on, [mod('clock'), mod('timer')])
+  await $.session.start(START)
+  expect(await run($, 'Timer')).toBe('Clock: on\nTimer: off')
+  expect(store.get('off:d:/game')).toEqual(['timer'])
+  state.root = 'D:\\Pay'
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: on\nTimer: on')
+  state.root = 'd:/game/'
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: on\nTimer: off')
+  expect(await run($, 'timer')).toBe('Clock: on\nTimer: on')
+})
+
+test('more icons than fit scroll sideways, and it rests without mods, in the terminal and while the app asks something', async ($, on) => {
+  const { state } = world(on, Array.from({ length: 10 }, (_, at) => mod(`m${at}`)))
+  await $.session.start(START)
+  const scrolls = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns } })
+    const boxes = (await ui.findAll({ type: 'Box' })).filter((one: any) => one.props.overflowX === 'scroll')
+    await ui.unmount()
+    return boxes.length
+  }
+  expect(await scrolls(100)).toBe(0)
+  expect(await scrolls(40)).toBe(1)
+  const none = async (site: any) => {
+    const ui = await $.ui.mount(site)
+    expect(await buttons(ui)).toEqual([])
+    await ui.unmount()
+  }
+  await none({ ...BAND, surface: 'terminal' })
+  await none({ ...BAND, props: { ...BAND.props, hasSurvey: true } })
+  state.plugins = [mod('mod-dock')]
+  await none(BAND)
+})
+
+// Claude with a list of mods on this computer: what is installed where, and its `plugin` command. `reload` is the app
+// loading what is on in the project's folder, which it does some seconds after a change.
+const HOME = 'C:/Users/me/.claude'
+const shop = (on: any, installed: Record<string, { scope: string; projectPath?: string }[]>, source = 'directory') => {
+  const all = world(on, [mod('mod-dock', 'user')])
+  const { put, disk, state } = all
+  const ran: string[] = []
+  const touched: string[] = []
+  const flags = { isBroken: false, gone: '' }
+  const list: Record<string, any[]> = {}
+  for (const [id, copies] of Object.entries({ 'mod-dock@shop': [{ scope: 'user' }], ...installed })) list[id] = copies.map(one => ({ ...one, installPath: `C:/copies/${id}` }))
+  const save = () => put(INSTALLED, { version: 2, plugins: list })
+  const read = (path: string) => JSON.parse(disk.get(path)?.text ?? '{}')
+  put(`${HOME}/plugins/known_marketplaces.json`, { shop: { source: { source }, installLocation: 'C:/shop' } })
+  put('C:/shop/.claude-plugin/marketplace.json', { plugins: [{ name: 'mod-dock', source: './mod-dock' }, { name: 'clock', source: './clock' }, { name: 'some-skills', source: './some-skills' }, { name: 'timer', source: './timer' }, { name: 'elsewhere', source: { source: 'github', repo: 'a/b' } }] })
+  put(SETTINGS, { enabledPlugins: Object.fromEntries(Object.entries(list).filter(([, copies]) => copies.some(one => one.scope === 'user')).map(([id]) => [id, true])) })
+  save()
+  const local = () => `${state.root.replaceAll('\\', '/')}/.claude/settings.local.json`
+  const reload = () => {
+    const isOn = (id: string) => read(local()).enabledPlugins?.[id] ?? read(SETTINGS).enabledPlugins?.[id] ?? false
+    state.plugins = Object.keys(list).map(id => mod(id.split('@')[0]!, 'user', isOn(id) ? 'enabled' : 'disabled'))
+  }
+  reload()
+  on('process.run', (_: any, { argv, init }: any) => {
+    if (argv.includes('-NoProfile') || argv[0] === 'sh') return { value: { exitCode: 0, stdout: 'C:\\app\\claude.exe\r\n', stderr: '' } }
+    expect(argv[0]).toBe('C:\\app\\claude.exe')
+    const [, , verb, id] = argv
+    ran.push(argv.slice(2).join(' '))
+    const cwd = init?.cwd ?? ''
+    if (flags.isBroken) return { value: { exitCode: 1, stdout: '', stderr: 'no' } }
+    const settings = read(local())
+    const kept = settings.enabledPlugins ?? {}
+    const scope = argv[argv.indexOf('--scope') + 1]
+    if (scope === 'user') {
+      const others = (list[id] ?? []).filter(one => one.scope !== 'user')
+      const all = read(SETTINGS)
+      if (verb === 'install') (list[id] = [...others, { scope, installPath: `C:/copies/${id}` }]), (all.enabledPlugins[id] = true)
+      else (others.length ? (list[id] = others) : delete list[id]), delete all.enabledPlugins[id]
+      put(SETTINGS, all)
+      save()
+      return { value: { exitCode: 0, stdout: '', stderr: '' } }
+    }
+    expect(cwd).not.toBe(flags.gone)
+    const rest = (list[id] ?? []).filter(one => !(one.scope === 'local' && one.projectPath === cwd))
+    if (verb === 'install') (list[id] = [...rest, { scope: 'local', projectPath: cwd, installPath: `C:/copies/${id}` }]), (kept[id] = true)
+    if (verb === 'uninstall') (rest.length ? (list[id] = rest) : delete list[id]), delete kept[id]
+    if (verb === 'disable') kept[id] = false
+    put(local(), { ...settings, enabledPlugins: kept })
+    save()
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const under = (path: string) => [...disk.keys()].filter(one => one.startsWith(`${path.replaceAll('\\', '/')}/`))
+  on('fs.exists', (_: any, { path }: any) => ({ value: /^[A-Z]:[\\/][^\\/]+$/.test(path) ? path !== flags.gone : disk.has(path.replaceAll('\\', '/')) || under(path).length > 0 }))
+  on('fs.list', (_: any, { path }: any) => {
+    const rest = under(path).map(one => one.slice(path.length + 1).split('/'))
+    return { value: [...new Map(rest.map(([name, ...deeper]) => [name, { name, kind: deeper.length > 0 ? 'dir' : 'file', size: 0, mtimeMs: 0, isLink: false }])).values()] }
+  })
+  on('fs.remove', (_: any, e: any) => {
+    const path = e.path.replaceAll('\\', '/')
+    expect(under(path)).toEqual([])
+    if (disk.delete(path)) touched.push(path)
+    return { value: undefined }
+  })
+  for (const event of ['fs.rename', 'fs.copy']) on(event, (_: any, e: any) => (touched.push(`${event} ${JSON.stringify(e)}`), { value: undefined }))
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => (toasts.push(e.text), { value: undefined }))
+  // The mods that are to rest, as the dock tells them.
+  let resting: string[] = []
+  on('state.set', { plugin: 'mod-dock', key: 'off' }, (_: any, e: any, next: any) => ((resting = e.value), next(e)))
+  const rests = () => resting
+  return { ...all, rests, ran, reload, touched, flags, toasts, local }
+}
+
+for (const source of ['directory', 'github'])
+  test(`an icon installs its mod for this project only and takes it off again, from a ${source}`, async ($, on) => {
+    const { clock, ran, reload, disk, touched, rests, store } = shop(on, {}, source)
+    store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } }) // no new project
+    const files = [...disk.keys()].filter(path => path.startsWith('C:/shop'))
+    await $.session.start(START)
+    expect(await run($)).toBe('Clock: off\nTimer: off') // no pack of skills, and not what lies elsewhere
+    const ui = await $.ui.mount(BAND)
+    await ui.press({ key: 'mod-timer' })
+    expect(ran).toEqual(['install timer@shop --scope local'])
+    expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: turning on'])
+    expect((await ui.findAll({ type: 'Svg' }))[1].props.source).toContain('<animate')
+    reload()
+    await clock.advance(2000)
+    expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on'])
+    await ui.press({ key: 'mod-timer' })
+    expect(ran.slice(1)).toEqual(['uninstall timer@shop --scope local --keep-data'])
+    expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: off'])
+    expect(rests()).toEqual(['timer']) // at once, though it is loaded for some seconds more
+    reload()
+    await clock.advance(2000)
+    expect(rests()).toEqual([])
+    expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: off'])
+    expect(touched).toEqual([])
+    expect([...disk.keys()].filter(path => path.startsWith('C:/shop'))).toEqual(files)
+    await ui.unmount()
+  })
+
+test('a mod that is installed for all projects goes off in this one only', async ($, on) => {
+  const { clock, state, ran, reload, disk } = shop(on, { 'lazy@market': [{ scope: 'user' }], 'pack-skills@market': [{ scope: 'user' }] })
+  const before = disk.get(SETTINGS)!.text
+  await $.session.start(START)
+  expect(await run($)).toBe('Clock: off\nTimer: off\nLazy: on')
+  expect(await run($, 'lazy')).toBe('Clock: off\nTimer: off\nLazy: off')
+  expect(ran).toEqual(['install lazy@market --scope local', 'disable lazy@market --scope local'])
+  reload()
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: off\nLazy: off')
+  expect(await run($, 'lazy')).toBe('Clock: off\nTimer: off\nLazy: turning on')
+  expect(ran.slice(2)).toEqual(['uninstall lazy@market --scope local --keep-data', 'install lazy@market --scope local'])
+  await run($, 'lazy')
+  expect(disk.get(SETTINGS)!.text).toBe(before)
+  state.root = 'D:\\Pay'
+  reload()
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: off\nLazy: on')
+})
+
+test('quick presses all count, and the last one stays', async ($, on) => {
+  const { clock, reload, ran } = shop(on, { 'timer@shop': [{ scope: 'local', projectPath: 'D:\\Game' }] })
+  await $.session.start(START)
+  await run($, 'timer')
+  reload()
+  await clock.advance(2000)
+  await Promise.all([run($, 'timer'), run($, 'clock'), run($, 'timer'), run($, 'timer')])
+  reload()
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: on\nTimer: off')
+  expect(ran.filter(one => one.includes('timer')).at(-1)).toMatch(/^uninstall/)
+})
+
+test('a new worktree follows its project once, and what is changed by hand later stays', async ($, on) => {
+  const { clock, state, ran, reload, put, local } = shop(on, {})
+  state.repo = 'D:/Game'
+  await $.session.start(START)
+  await run($, 'timer')
+  state.root = 'D:\\trees\\x'
+  reload()
+  await clock.advance(2000)
+  expect(ran).toEqual(['install timer@shop --scope local', 'install timer@shop --scope local'])
+  reload()
+  await clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: on')
+  put(local(), { enabledPlugins: { 'timer@shop': false } })
+  reload()
+  await clock.advance(6000)
+  expect(ran.length).toBe(2)
+  expect(await run($)).toBe('Clock: off\nTimer: off')
+  await run($, 'clock') // another switch does not touch it either
+  expect(ran.slice(2)).toEqual(['install clock@shop --scope local'])
+})
+
+test('one that cannot be switched says so and is shown as it is, one that takes long says when', async ($, on) => {
+  const { clock, ran, flags, toasts } = shop(on, {})
+  flags.isBroken = true
+  await $.session.start(START)
+  expect(await run($, 'timer')).toBe('Clock: off\nTimer: off')
+  expect(toasts).toEqual(['Timer could not be turned on.'])
+  await clock.advance(10_000)
+  expect(ran.length).toBe(1) // not again by itself
+  flags.isBroken = false
+  expect(await run($, 'timer')).toBe('Clock: off\nTimer: turning on')
+  await clock.advance(120_000)
+  expect(toasts.slice(1)).toEqual(['Timer turns on when Claude is done, or when you open this session again.'])
+})
+
+test('settings of an installed mod are kept under its whole name', async ($, on) => {
+  const { disk, put } = shop(on, { 'clock@shop': [{ scope: 'local', projectPath: 'D:\\Game' }] })
+  put('C:/shop/clock/.claude-plugin/plugin.json', manifest('clock', { ticks: FIELDS.ticks }))
+  const ui = await open($, 'clock')
+  await ui.press({ key: 'ticks' })
+  expect(JSON.parse(disk.get(SETTINGS)!.text).pluginConfigs).toEqual({ 'clock@shop': { options: { ticks: true } } })
+  await ui.unmount()
+})
+
+const picks = async (ui: any) => (await buttons(ui)).map((one: any) => one.label).filter((one: string) => one !== 'Settings')
+const enter = async (all: any, root: string) => {
+  all.state.root = root
+  all.reload()
+  await all.clock.advance(2000)
+}
+
+test('a new project is asked once which mods it is to have, and the first answer is where the next one starts', async ($, on) => {
+  const all = shop(on, { 'lazy@market': [{ scope: 'user' }] })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(0)
+  expect(await ui.find({ type: 'Text', text: /New project: Game/ })).toBeTruthy()
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: off', 'Lazy: on', 'None', 'Use these'])
+  await ui.press({ key: 'pick-timer' })
+  await ui.press({ key: 'pick-lazy' })
+  await all.clock.advance(4000) // it does not forget what is picked
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: on', 'Lazy: off', 'None', 'Use these'])
+  expect(all.ran).toEqual([])
+  await ui.press({ key: 'use' })
+  expect(all.ran).toEqual(['install timer@shop --scope local', 'install lazy@market --scope local', 'disable lazy@market --scope local'])
+  all.reload()
+  await all.clock.advance(2000)
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on', 'L Lazy: off'])
+  await enter(all, 'D:\\Pay')
+  expect(await ui.find({ type: 'Text', text: /New project: Pay/ })).toBeTruthy()
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: on', 'Lazy: off', 'None', 'Use these'])
+  await ui.press({ key: 'none' })
+  expect(all.ran.slice(3)).toEqual(['install lazy@market --scope local', 'disable lazy@market --scope local'])
+  await enter(all, 'D:\\Game')
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on', 'L Lazy: off'])
+  await enter(all, 'D:\\Third') // none was no change of what is usual
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: on', 'Lazy: off', 'None', 'Use these'])
+  all.store.set('mods:d:/third', { mods: {}, version: 1, folders: {} }) // answered in another window
+  await all.clock.advance(2000)
+  expect((await picks(ui)).includes('Use these')).toBe(false)
+  await ui.unmount()
+})
+
+for (const [newProjects, root, own, ran] of [
+  ['Use my usual mods', 'D:\\Game', {}, ['install timer@shop']],
+  ['Start with none', 'D:\\Game', {}, ['install lazy@market', 'disable lazy@market']],
+  ['Start with none', 'D:\\Game', { 'lazy@market': true }, []], // what the project says itself counts
+  ['Ask me', 'C:\\App\\scratch-workspaces\\a\\one', {}, ['install timer@shop']],
+  ['Start with none', 'C:\\App\\scratch-workspaces\\a\\one', {}, ['install timer@shop']],
+] as const)
+  test(`"${newProjects}" in ${root}${Object.keys(own)} asks nothing`, { options: { newProjects } }, async ($, on) => {
+    const all = shop(on, { 'lazy@market': [{ scope: 'user' }] })
+    all.store.set('usual', ['timer', 'lazy'])
+    all.state.root = root
+    all.put(all.local(), { enabledPlugins: own })
+    await $.session.start(START)
+    await all.clock.advance(4000)
+    expect(all.ran).toEqual([]) // no window shows it: a script, or the terminal
+    const ui = await $.ui.mount(BAND)
+    await all.clock.advance(4000)
+    expect(all.ran.map(one => one.replace(' --scope local', ''))).toEqual([...ran])
+    expect((await picks(ui)).length).toBe(3)
+    await ui.unmount()
+  })
+
+test('the settings say which mods are the usual ones', async ($, on) => {
+  const { store } = shop(on, { 'lazy@market': [{ scope: 'user' }] })
+  const ui = await open($, 'mod-dock')
+  expect((await buttons(ui)).filter((one: any) => /^usual/.test(one.key)).map((one: any) => one.label)).toEqual(['Clock: off', 'Timer: off', 'Lazy: on'])
+  await ui.press({ key: 'usual-clock' })
+  expect(store.get('usual')).toEqual(['clock', 'lazy'])
+  await ui.press({ key: 'usual-lazy' })
+  expect(store.get('usual')).toEqual(['clock'])
+  await ui.unmount()
+})
+
+const DATA = `${HOME}/plugins/data/timer-shop`
+const VALUES = `${HOME}/plugins/store/timer_shop-71ddeba9c228.json`
+const full = (on: any) => {
+  const all = shop(on, { 'timer@shop': [{ scope: 'user' }, { scope: 'local', projectPath: 'D:\\Game' }, { scope: 'local', projectPath: 'D:\\Gone' }, { scope: 'local', projectPath: 'D:\\Pay' }], 'timer2@shop': [{ scope: 'user' }] })
+  for (const path of [`${DATA}/a.png`, `${DATA}/deep/b.png`, VALUES, `${HOME}/plugins/data/timer-shop2/c.png`, `${HOME}/plugins/store/timer_shop2-0123456789ab.json`, 'C:/shop/timer/hooks/register.tsx']) all.put(path, 'x')
+  all.put(SETTINGS, { ...JSON.parse(all.disk.get(SETTINGS)!.text), pluginConfigs: { 'timer@shop': { options: { a: 1 } }, 'clock@shop': { options: { a: 1 } } } })
+  all.store.set('mods:d:/game', { mods: { 'timer@shop': true, 'clock@shop': false }, version: 1, folders: { 'd:/game': 1 } })
+  all.store.set('mods:d:/pay', { mods: { 'timer@shop': true }, version: 1, folders: {} })
+  all.flags.gone = 'D:\\Gone'
+  return all
+}
+
+for (const isAll of [false, true])
+  test(`uninstalling takes a mod out of all projects and ${isAll ? 'deletes what it saved' : 'keeps what it saved'}, and it can come back`, async ($, on) => {
+    const all = full(on)
+    const mine = [...all.disk].filter(([path]) => path.startsWith('C:/shop'))
+    const ui = await open($, 'timer')
+    await ui.press({ key: 'uninstall' })
+    expect(await ui.find({ type: 'Text', text: /Uninstall Timer\?/ })).toBeTruthy()
+    await ui.press({ key: 'all' })
+    await ui.press({ key: 'cancel' })
+    await ui.press({ key: 'uninstall' }) // the tick is gone after a cancel
+    if (isAll) await ui.press({ key: 'all' })
+    expect(all.ran).toEqual([])
+    await ui.press({ key: 'leave' })
+    expect(all.ran).toEqual(['uninstall timer@shop --scope user --keep-data', 'uninstall timer@shop --scope local --keep-data', 'uninstall timer@shop --scope local --keep-data'])
+    expect(all.touched.sort()).toEqual(isAll ? [`${DATA}/a.png`, `${DATA}/deep/b.png`, VALUES] : [])
+    expect(JSON.parse(all.disk.get(SETTINGS)!.text).pluginConfigs).toEqual({ ...(!isAll && { 'timer@shop': { options: { a: 1 } } }), 'clock@shop': { options: { a: 1 } } })
+    expect([...all.disk].filter(([path]) => path.startsWith('C:/shop'))).toEqual(mine)
+    expect(all.store.get('mods:d:/game')).toMatchObject({ mods: { 'clock@shop': false } })
+    expect((all.store.get('mods:d:/pay') as any).mods).toEqual({})
+    // It rests until the app has unloaded it, and its icon is gone at once.
+    expect(all.rests()).toEqual(['timer'])
+    expect(await run($)).toBe('Clock: off\nTimer2: on')
+    all.reload()
+    await all.clock.advance(4000)
+    expect(await run($)).toBe('Clock: off\nTimer2: on')
+    expect((await buttons(ui)).map((one: any) => one.key)).toEqual(['open-mod-dock', 'open-clock', 'open-timer2', 'back-timer'])
+    await ui.press({ key: 'back-timer' })
+    expect(all.ran.at(-1)).toBe('install timer@shop --scope user')
+    all.reload()
+    await all.clock.advance(2000)
+    expect(await run($)).toBe('Clock: off\nTimer: on\nTimer2: on')
+    expect((await buttons(ui)).map((one: any) => one.key)).toEqual(['open-mod-dock', 'open-clock', 'open-timer', 'open-timer2'])
+    await ui.unmount()
+  })
+
+test('a mod that was never installed can go too, and one installed by hand is back by itself', async ($, on) => {
+  const all = shop(on, {})
+  all.store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } })
+  const ui = await open($, 'timer')
+  await ui.press({ key: 'uninstall' })
+  await ui.press({ key: 'leave' })
+  expect(all.ran).toEqual([])
+  expect(await run($)).toBe('Clock: off')
+  all.put(all.local(), { enabledPlugins: { 'timer@shop': true } })
+  await all.clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: off') // on once the app has loaded it
+  expect(all.store.get('removed')).toEqual([])
+  await ui.unmount()
+})
+
+test('an uninstall that fails says so, deletes nothing and leaves the mod', async ($, on) => {
+  const all = full(on)
+  all.flags.isBroken = true
+  const ui = await open($, 'timer')
+  await ui.press({ key: 'uninstall' })
+  await ui.press({ key: 'all' })
+  await ui.press({ key: 'leave' })
+  expect(await ui.find({ type: 'Text', text: /could not be uninstalled/ })).toBeTruthy()
+  expect(all.touched).toEqual([])
+  expect(await run($)).toBe('Clock: off\nTimer: on\nTimer2: on')
+  await ui.unmount()
+})
+
+test('the toolbar can be uninstalled too, and the other mods stay', async ($, on) => {
+  const all = full(on)
+  const ui = await open($, 'mod-dock')
+  await ui.press({ key: 'uninstall' })
+  expect(await ui.find({ type: 'Text', text: /icons and this settings window go away.*ask Claude to install mod-dock@shop/ })).toBeTruthy()
+  await ui.press({ key: 'leave' })
+  expect(all.ran).toEqual(['uninstall mod-dock@shop --scope user --keep-data'])
+  expect(all.touched).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /goes away in a few seconds/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('there is no such button for a mod from a folder, or one a project or an organization set up', async ($, on) => {
+  const all = shop(on, { 'lazy@market': [{ scope: 'project', projectPath: 'D:\\Game' }] })
+  all.state.plugins.push(mod('loose'))
+  const ui = await open($, 'lazy')
+  expect(await ui.find({ type: 'Text', text: /cannot be uninstalled here/ })).toBeTruthy()
+  await ui.press({ key: 'back' })
+  await ui.press({ key: 'open-loose' })
+  expect((await buttons(ui)).map((one: any) => one.key)).toEqual(['back'])
+  await ui.unmount()
+})
+
+test('one turned on while the app still unloads it is shown on its way until it is back', async ($, on) => {
+  const all = full(on)
+  const ui = await open($, 'timer')
+  await ui.press({ key: 'uninstall' })
+  await ui.press({ key: 'leave' })
+  const unloaded = all.state.plugins.filter(one => one.name !== 'timer')
+  await ui.press({ key: 'back-timer' })
+  await run($, 'timer') // off here, and on again, all before the app has done anything
+  await run($, 'timer')
+  all.state.plugins = unloaded
+  await all.clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: turning on\nTimer2: on')
+  all.reload()
+  await all.clock.advance(2000)
+  expect(await run($)).toBe('Clock: off\nTimer: on\nTimer2: on')
+  await ui.unmount()
+})

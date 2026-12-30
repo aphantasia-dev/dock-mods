@@ -1,0 +1,37 @@
+{
+  "name": "mod-dock",
+  "version": "0.4.0",
+  "description": "A line at the top of the panel above the message box with an icon for each mod, to turn it on or off per project, and a settings panel for all of them",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "iconSize": {
+      "type": "string",
+      "title": "Icon size",
+      "description": "How big the mod icons are.",
+      "options": [
+        "Small",
+        "Medium",
+        "Large"
+      ],
+      "default": "Medium"
+    },
+    "names": {
+      "type": "boolean",
+      "title": "Names on hover",
+      "description": "Show the name of the icon under the pointer.",
+      "default": true
+    },
+    "newProjects": {
+      "type": "string",
+      "title": "New projects",
+      "description": "What happens to your mods when you open a project for the first time.",
+      "options": [
+        "Ask me",
+        "Use my usual mods",
+        "Start with none"
+      ],
+      "default": "Ask me"
+    }
+  }
+}

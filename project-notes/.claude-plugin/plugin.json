@@ -1,0 +1,61 @@
+{
+  "name": "project-notes",
+  "version": "0.3.0",
+  "description": "A notepad beside the chat, with separate notes and cards for each project",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "newCards": {
+      "type": "string",
+      "title": "New cards",
+      "description": "Where a new card is added.",
+      "options": [
+        "At the top",
+        "At the bottom"
+      ],
+      "default": "At the top"
+    },
+    "longCards": {
+      "type": "string",
+      "title": "Long cards",
+      "description": "How much text a card shows.",
+      "options": [
+        "In full",
+        "Two lines"
+      ],
+      "default": "In full"
+    },
+    "finishedCards": {
+      "type": "string",
+      "title": "Finished cards",
+      "description": "What happens when Claude is done with a card.",
+      "options": [
+        "Mark as done",
+        "Delete"
+      ],
+      "default": "Mark as done"
+    },
+    "undo": {
+      "type": "string",
+      "title": "Undo",
+      "description": "How long a deleted or combined card can be brought back.",
+      "options": [
+        "8 seconds",
+        "30 seconds",
+        "1 minute"
+      ],
+      "default": "8 seconds"
+    },
+    "model": {
+      "type": "string",
+      "title": "Claude model",
+      "description": "Which one rewrites a card with \"Adjust with AI\".",
+      "options": [
+        "Sonnet",
+        "Haiku",
+        "Opus"
+      ],
+      "default": "Sonnet"
+    }
+  }
+}

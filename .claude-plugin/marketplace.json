@@ -1,0 +1,8 @@
+{
+  "name": "dock-mods",
+  "owner": { "name": "dock-mods" },
+  "plugins": [
+    { "name": "mod-dock", "source": "./mod-dock" },
+    { "name": "project-notes", "source": "./project-notes" }
+  ]
+}
