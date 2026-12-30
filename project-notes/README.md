@@ -1,16 +1,15 @@
 # Notes (`project-notes`)
 
-A notepad beside the chat in the Code tab of the Claude desktop app. Each project has its own notes and its own cards.
+A simple notepad beside the chat in the Code tab of the Claude desktop app. Each project has its own text.
 
-<img src="../docs/notes.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use">
+<img src="../docs/notes.png" width="420" alt="A notepad beside the chat">
 
 ## What it does
 
-- **Notes:** one free text per project, saved while you type.
-- **Cards:** separate ideas or tasks that you can edit, drag into order, combine and delete. A deleted card can be brought back for a few seconds.
-- **Use:** puts a card into the message box. Once you send it, the card shows a green light while Claude works on it, and is marked as done afterwards.
-- **Adjust with AI:** Claude rewrites a card so that it works better as a prompt. Your own text is kept and can be brought back.
-- **Images:** add pictures to a card. The mod keeps its own copies, and deletes them along with the card.
+- **Saves while you type.** The top right says when everything is saved.
+- **Stays with the project.** Open it in another session of the same project and the same text is there. If two sessions change it at the same moment, both texts are kept.
+
+For separate ideas or tasks, there is [Cards](../project-cards). Both share one panel, each with its own tab.
 
 ## Install
 
@@ -22,8 +21,16 @@ claude plugin install project-notes --marketplace aphantasia-dev/dock-mods
 
 The [main page](../README.md#install) also has the steps for the desktop app.
 
+## Commands
+
+Type these into the message box:
+
+- `/notes` opens the notes beside the chat, `/notes close` hides them.
+- `/notes add Buy milk` adds that text at the end.
+
+There is nothing to set.
+
 ## Good to know
 
-- Images and jumping to another session work on Windows only.
-- Notes, cards and images stay on your computer, in Claude's plugin folder. **Adjust with AI** sends the text of that one card to Claude and counts towards your usage.
-- You can change where new cards go, how much of a long card is shown, what happens to finished cards, how long Undo stays, and which model adjusts a card.
+- Up to version 0.4, this mod had the cards too. They are now a mod of their own, which starts empty.
+- Your notes stay on your computer, in Claude's plugin folder.

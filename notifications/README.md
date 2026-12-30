@@ -11,6 +11,15 @@ A small popup in a corner of the screen when Claude has finished its work in a p
 
 It says nothing when you stop a reply yourself.
 
+## Settings
+
+With the [toolbar](../mod-dock), click its gear, then **Notifications**. Without it, type these into the message box:
+
+- `/notifications` shows all settings.
+- `/notifications volume` shows the choices for one.
+- `/notifications volume 50` or `/notifications position top left` changes one.
+- `/notifications test` shows a popup with your settings.
+
 ## Install
 
 With the [toolbar](../mod-dock) installed, click its bell. That turns it on or off in all your projects. Without the toolbar:

@@ -56,6 +56,16 @@ export function saveSetting($: EngineInterface, id: string, key: string, value: 
 export function forgetSettings($: EngineInterface, id: string) {
   return change($, file => void delete file.pluginConfigs?.[id])
 }
+// Claude deletes a mod's settings with its last installation, also with `--keep-data`. Here they outlast `work`.
+export async function keepSettings($: EngineInterface, id: string, work: () => Promise<unknown>) {
+  const path = `${await configFolder($)}/settings.json`
+  const kept = (await $.fs.exists(path)) ? (await json<File>($, path)).pluginConfigs?.[id] : undefined
+  try {
+    await work()
+  } finally {
+    if (kept) await change($, file => void ((file.pluginConfigs ??= {})[id] ??= kept))
+  }
+}
 function change($: EngineInterface, edit: (file: File) => void) {
   const done = queue.then(() => write($, edit))
   queue = done.catch(() => undefined)

@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import { keepSettings } from './settings'
 
 // Which mods there are, and turning one on or off in one project or taking it out of all, the way Claude itself does it.
 // Nothing in here deletes, moves or changes a mod's own files: they are only taken off Claude's lists. What a mod saved goes
@@ -112,14 +113,16 @@ async function claudeIn($: EngineInterface) {
 }
 
 // The app loads or unloads a mod in open sessions once the list of what is installed changes, which `disable` alone does not
-// do. `--keep-data` is what keeps the mod's saved files.
-export async function switchMod($: EngineInterface, { id, isEverywhere, isHere }: Found, isOn: boolean, root: string) {
+// do. `--keep-data` is what keeps the mod's saved files. `isLight` leaves the list alone: a loaded mod stays loaded and rests.
+export async function switchMod($: EngineInterface, { id, isEverywhere, isHere }: Found, isOn: boolean, root: string, isLight = false) {
+  if (isLight) return claude($, isOn ? 'enable' : 'disable', id, 'local', root)
   const anew = isHere ? ['uninstall', 'install'] : ['install']
   const steps = isOn ? anew : isEverywhere ? [...anew, 'disable'] : [isHere ? 'uninstall' : 'disable']
   for (const step of steps) await claude($, step, id, 'local', root)
 }
 function claude($: EngineInterface, step: string, id: string, scope: string, cwd: string) {
-  return runClaude($, [step, id, '--scope', scope, ...(step === 'uninstall' ? ['--keep-data'] : [])], cwd)
+  if (step !== 'uninstall') return runClaude($, [step, id, '--scope', scope], cwd)
+  return keepSettings($, id, () => runClaude($, [step, id, '--scope', scope, '--keep-data'], cwd))
 }
 export async function runClaude($: EngineInterface, args: string[], cwd: string) {
   const { exitCode, stdout, stderr } = await $.process.run([await claudeIn($), 'plugin', ...args], { cwd, timeoutMs: 120_000 })
@@ -136,8 +139,10 @@ export function installEverywhere($: EngineInterface, id: string, root: string) 
 }
 
 // The same switch for all projects. What single projects say of it goes first, since that would count more.
-export async function switchEverywhere($: EngineInterface, id: string, isOn: boolean, root: string) {
-  for (const { scope, projectPath } of await copiesOf($, id))
+export async function switchEverywhere($: EngineInterface, id: string, isOn: boolean, root: string, isLight = false) {
+  const copies = await copiesOf($, id)
+  if (isLight && copies.length > 0 && copies.every(({ scope }) => scope === 'user')) return claude($, isOn ? 'enable' : 'disable', id, 'user', root)
+  for (const { scope, projectPath } of copies)
     if (scope === 'user' || (scope === 'local' && projectPath !== undefined && (await $.fs.exists(projectPath)))) await claude($, 'uninstall', id, scope, projectPath ?? root)
   await installEverywhere($, id, root)
   if (!isOn) await claude($, 'disable', id, 'user', root)

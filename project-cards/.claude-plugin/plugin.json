@@ -1,0 +1,50 @@
+{
+  "name": "project-cards",
+  "version": "0.6.7",
+  "description": "Cards beside the chat for the ideas and tasks of each project",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "newCards": {
+      "type": "string",
+      "title": "New cards",
+      "description": "Where a new card is added.",
+      "options": [
+        "At the top",
+        "At the bottom"
+      ],
+      "default": "At the top"
+    },
+    "longCards": {
+      "type": "string",
+      "title": "Long cards",
+      "description": "How much text a card shows.",
+      "options": [
+        "In full",
+        "Two lines"
+      ],
+      "default": "In full"
+    },
+    "finishedCards": {
+      "type": "string",
+      "title": "Finished cards",
+      "description": "What happens when Claude is done with a card.",
+      "options": [
+        "Mark as done",
+        "Delete"
+      ],
+      "default": "Mark as done"
+    },
+    "model": {
+      "type": "string",
+      "title": "Claude model",
+      "description": "Which one rewrites a card with \"Adjust with AI\".",
+      "options": [
+        "Sonnet",
+        "Haiku",
+        "Opus"
+      ],
+      "default": "Sonnet"
+    }
+  }
+}

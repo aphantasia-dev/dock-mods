@@ -1,5 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { runSettings } from './settings'
+
 type Notice = { title: string; text: string; link?: string; isError?: boolean; isPreview?: boolean }
 const LOOK_MS = 10_000 // how soon the question goes when it was answered in another session
 const PAUSE_MS = 1000 // a message sent during a reply starts the next one at once
@@ -24,7 +26,7 @@ const projectOf = async ($: EngineInterface) => {
   const folder = (repo?.root ?? (await $.session.root())).replaceAll('\\', '/')
   return folder.includes('/scratch-workspaces/') ? undefined : folder.split('/').filter(Boolean).at(-1)
 }
-// The toolbar tells the mods that were just turned off and are loaded for some seconds more.
+// The toolbar tells the mods that are turned off and still loaded.
 const isResting = async ($: EngineInterface) => {
   const { value } = await $.state.get({ plugin: 'mod-dock', key: 'off' } as never).catch(() => ({ value: [] }))
   return ((value ?? []) as readonly unknown[]).includes('notifications')
@@ -55,12 +57,15 @@ const show = async ($: EngineInterface, notice: Notice, options: Options) => {
   if (exitCode !== 0) $.ui.log(stderr, { to: 'debug' })
 }
 
+const PREVIEW: Notice = { title: 'Project my-project has finished its work', text: 'This is how it looks', isPreview: true }
+
 export const register: Register = (on, options) => {
   let turn = 0 // counts the replies that began
   let isAsking = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    await $.command.register({ name: 'notifications', description: 'Show or change how the popup looks and sounds', argumentHint: '[setting value | test]', immediate: true }).catch(() => undefined) // another mod can have the name
     const ask = async () => {
       do {
         await $.clock.sleep(isAsking ? LOOK_MS : PAUSE_MS)
@@ -73,11 +78,23 @@ export const register: Register = (on, options) => {
     return started
   })
 
+  // The same without the toolbar.
+  on('command.run', { command: 'notifications' }, async ($, e) => {
+    if (await isResting($)) return { text: 'Notifications is turned off. To turn it on, click its icon in the toolbar or type:\n/mods notifications' }
+    const wish = e.args.trim().toLowerCase()
+    const isTest = wish === 'test'
+    const isAll = wish === '' || wish === 'settings'
+    const { text, values } = await runSettings($, 'notifications', isTest || isAll ? '' : e.args)
+    if (isTest || values) void show($, PREVIEW, values ?? options).catch(() => undefined)
+    if (isTest) return { text: 'Here is a popup with your settings.' }
+    return { text: isAll ? `${text}\n\nTo see a popup with these settings:\n/notifications test` : text }
+  })
+
   // The toolbar's test button, and each setting changed there: with the values it has, while Claude is in front too.
   on('state.set', { plugin: 'mod-dock', key: 'tested' } as never, async ($, e, next) => {
     const done = await next(e)
     const { name, values } = (e as { value?: { name?: string; values?: Options } }).value ?? {}
-    if (name === 'notifications') void show($, { title: 'Project my-project has finished its work', text: 'This is how it looks', isPreview: true }, values ?? options).catch(() => undefined)
+    if (name === 'notifications') void show($, PREVIEW, values ?? options).catch(() => undefined)
     return done
   })
 

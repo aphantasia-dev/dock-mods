@@ -8,13 +8,14 @@ A slim row above the message box in the Code tab of the Claude desktop app, with
 
 - **Turn mods on or off per project.** Click an icon. A green mark above it means the mod is on here. Other projects are not affected, except by a mod made to be on or off everywhere, which says so on hover.
 - **Ask in new projects.** The first time you open a project, it asks which mods you want there. You can also let it use your usual mods, or none.
-- **Settings in one place.** The gear opens a panel with the settings of the toolbar and of each mod.
+- **Open the panel again.** If mods share a panel beside the chat, the button next to the gear closes it, and brings back what it showed last.
+- **Settings in one place.** The gear opens a panel with the settings of the toolbar and of each mod, and puts it away again.
 - **Update each mod on its own.** A blue dot on the gear means that a mod has an update. Its settings page shows both versions and an Update button. Nothing updates by itself, and what the mod saved is kept.
 - **Uninstall.** Each mod's settings page has an Uninstall button. What the mod saved is kept unless you tick **Also delete everything it saved**.
 
 ![A new project asks which mods you want](../docs/question.png)
 
-<img src="../docs/settings.png" width="420" alt="The settings page of the Notes mod">
+<img src="../docs/settings.png" width="420" alt="The settings page of the Cards mod">
 
 ## Install
 
@@ -23,6 +24,16 @@ claude plugin install mod-dock --marketplace aphantasia-dev/dock-mods
 ```
 
 The [main page](../README.md#install) also has the steps for the desktop app.
+
+## Commands
+
+Type these into the message box:
+
+- `/mods` lists your mods, whether they are on, and all commands.
+- `/mods notes` turns that mod on or off. `/mods notes on` and `/mods notes off` do only the one.
+- `/mods open` and `/mods close` show and hide the panel beside the chat.
+- `/mods settings` opens all settings, `/mods settings notes` those of one mod.
+- `/mods updates` looks for updates.
 
 ## How it works
 
@@ -39,7 +50,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
   "label": "Notes",
   "icon": "✎",
   "path": "M4 20l1.2-4.6L16.1 4.5",
-  "groups": { "Cards": ["newCards", "undo"] }
+  "groups": { "Cards": ["newCards", "longCards"] }
 }
 ```
 
@@ -47,6 +58,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 - `path`: the outline of the icon, as SVG path data on a 24 × 24 grid.
 - `icon`: a single character, used where there is no `path`.
 - `everywhere`: `true` makes its icon one switch for all projects.
+- `rests`: `true` if the mod does nothing while its name is in the toolbar's `off` value. The toolbar then hides it first and unloads it once it has been off for 5 minutes. Until then it is back at once, while the app loads and unloads mods at most once a minute.
 - `sliders`: settings to draw as a slider, such as `{ "volume": { "step": 5, "unit": "%" } }`. Each has to be a `number` with `min` and `max` in your `userConfig`.
 - `test`: adds a **Test** button to your settings page, with this text beside it. Pressing it, or changing a setting, writes `{ name, values }` to this mod's state `tested`, which your mod hears with a hook on `state.set` for `{ plugin: 'mod-dock', key: 'tested' }`.
 - `partOf`: the name of another mod that this one belongs to. One icon then switches both.
@@ -55,3 +67,7 @@ Your mod shows up by itself once it is installed. To choose its icon and name, p
 If your repository holds several mods, list each one with a `git-subdir` source in `marketplace.json`. With a relative path such as `./my-mod`, updating one mod also loads the new version of the others in sessions that are open.
 
 The settings page itself comes from `userConfig` in your `plugin.json`.
+
+### A tab in the shared panel
+
+Notes, Cards and the settings share one panel beside the chat. To give your mod a tab there, copy `hooks/panel.tsx` from `project-notes`, change the two lines under its imports, and declare the type `Tab` from its `types/index.d.ts` in yours. `project-notes/hooks/register.tsx` shows how it is used. No other mod has to know yours.

@@ -127,7 +127,7 @@ const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictu
     const tags = card.tags.length > 0 && (
       <Box flexDirection="row" height={1} gap={0.7}>
         {card.tags.map(tag => (
-          <Box height={1} paddingX={1} paddingY={0} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor={tag.fill}>
+          <Box height={1} paddingX={1} paddingTop={0} paddingBottom={0.1} alignItems="center" borderStyle="round" borderColor={CLEAR} backgroundColor={tag.fill}>
             <Text size="footnote" color={tag.color || undefined} dimColor={isGhost || !tag.color}>{tag.text}</Text>
           </Box>
         ))}
