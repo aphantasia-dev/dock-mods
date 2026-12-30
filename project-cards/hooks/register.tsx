@@ -99,6 +99,10 @@ const adding = new Set<number | 'new'>()
 const used = new Map<number, string>()
 const sent = new Map<number, { text: string; over?: string }>()
 const running = new Set<number>()
+// The cards being sent by their Start button right now, and the one that asks first since something runs already.
+const starts = new Set<number>()
+let turn: string | undefined // Claude's reply that is running
+let asking: { cardsKey: string; id: number; question: string } | undefined
 // The three as they are now, for when this mod starts anew in between, as after a change of its settings.
 const flow = atom({ plugin: 'project-cards', key: 'flow' } as const, { used: [], sent: [], running: [] } as Flow)
 const keepFlow = ($: EngineInterface) => update($, flow, () => ({ used: [...used], sent: [...sent], running: [...running] })).catch(() => undefined)
@@ -150,13 +154,14 @@ const ICONS = {
   combine: 'M9.5 3.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM7.5 7.5h-2a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-2M14 7v6M11 10h6',
   image: 'M5 4h14a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 20H5a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 5 4zM4 17.5l5-5.5 4 4 2.5-2.5 5 4.5M16.8 8.6a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0z',
   use: 'M12 4v11.5M7 10.5l5 5 5-5M4 16.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5',
+  start: 'M8 5.2v13.6a.6.6 0 0 0 .9.5l10.6-6.8a.6.6 0 0 0 0-1L8.9 4.7a.6.6 0 0 0-.9.5z',
   close: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
   archive: 'M4.5 4.5h15a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1zM5 9.5v8.5a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5V9.5M10 13h4',
   big: 'M5.5 4.5h13a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2zM13 4.5v15M16 8.5h1.5M16 12h1.5',
 }
 const picture = (name: keyof typeof ICONS, isDim = false, [dark, light] = ['#fff', '#000']) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>*{fill:none;stroke:${dark};stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:${isDim ? 0.5 : 0.93}}@media(prefers-color-scheme:light){*{stroke:${light}}}</style><path d="${ICONS[name]}"/></svg>`
-const GRAY: [string, string] = ['#a8a8a8', '#6b6b6b'] // for a card's buttons besides Use
+const GRAY: [string, string] = ['#a8a8a8', '#6b6b6b'] // for a card's buttons besides Use and Start
 const PICTURES = [
   ...(['adjust', 'again'] as const).map(name => picture(name, false, GRAY)),
   ...(['adjust', 'again'] as const).map(name => picture(name, true, GRAY)),
@@ -165,6 +170,7 @@ const PICTURES = [
   picture('edit', false, GRAY),
   picture('close', false, GRAY),
   picture('use'),
+  picture('start'),
 ] // for the list
 // Green and blinking, on a card Claude is working on.
 const LIGHT = { width: 6, height: 6 }
@@ -271,7 +277,7 @@ let askedRows = 0 // asked for once, as asking again with every letter puts a la
 const HANDLE = 4 // columns up to a movable card's text
 const BESIDE = HANDLE + 1.2 // and what is free after it
 const SIDE = 2 // columns the text ends before that, to be clear of a running card's light
-const BUTTONS = 25.5 // columns the buttons under a card's text take
+const BUTTONS = 30.8 // columns the buttons under a card's text take
 const ENDS = { row: 1.4, gap: 0.3 } // lines, of the row with those, and the space over it
 // As WIDTHS, but exact, three digits each in 500ths of a column: the fonts the app offers (Segoe UI, Anthropic Sans, Atkinson
 // Hyperlegible, OpenDyslexic). The list tells which one it is, by the height all cards have.
@@ -997,6 +1003,37 @@ const useCard = async ($: EngineInterface, card: Card) => {
   } else $.ui.toast('The message box did not take the card')
 }
 
+const askStart = ($: EngineInterface, next?: typeof asking) => {
+  asking = next
+  $.ui.invalidate('ui.render')
+}
+
+// Sends a card without the message box. During a reply it asks first, and then Claude gets it at that reply's next step.
+// The engine leaves out a mod's own hooks for what it sends, so what `prompt.submit` below does for typed messages is done
+// here: the light, and the images, which are named by their files.
+const startCard = async ($: EngineInterface, cardsKey: string, card: Card, isSure = false) => {
+  if (starts.has(card.id)) return // pressed twice
+  starts.add(card.id)
+  try {
+    const isBusy = ((await $.session.info()).state?.status ?? 'idle') !== 'idle'
+    const run = elsewhere.get(card.id)
+    if (!isSure && (isBusy || run))
+      return askStart($, { cardsKey, id: card.id, question: isBusy ? 'A task is already running.' : `This card is already running in ${run!.name ?? 'another session'}.` })
+    if (asking) askStart($)
+    const folder = card.images?.length ? await imageFolder($) : ''
+    const text = [card.text, ...imagesOf([card]).map(({ file }) => `Image: ${folder}/${file}`)].filter(part => part !== '').join('\n')
+    sent.set(card.id, { text, ...(turn !== undefined && { over: turn }) })
+    await keepFlow($)
+    const { drop } = await $.prompt.submit({ text, asUser: true, ...(isBusy ? { wait: false } : { consent: 'Pressed Start on a card' }) })
+    if (drop !== undefined) throw new Error(drop)
+  } catch (error) {
+    sent.delete(card.id)
+    $.ui.toast(`Not started: ${error instanceof Error ? error.message : error}`)
+  } finally {
+    starts.delete(card.id)
+  }
+}
+
 // Whether a message still has a card's text: half of its words, since the person can change it before sending.
 const NOT_TYPED = ['task-notification', 'peer', 'peer-send-message', 'plugin']
 const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu))
@@ -1607,7 +1644,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       parts: at >= from && at < to && card !== edited ? parts.map(part => ({ text: part.text, thumbs: part.thumbs.map(row => row.map(({ file }) => listedThumbs.get(file) ?? null)) })) : null,
       icon: (card.original === undefined ? 0 : 1) + (waiting.has(card.id) ? 2 : 0),
       isAdding: adding.has(card.id),
-      isLit: card === edited || !!picks?.includes(card.id),
+      isLit: card === edited || (asking?.cardsKey === cardsKey && asking.id === card.id) || !!picks?.includes(card.id),
       ...(picks && { pick: picks.indexOf(card.id) + 1 }),
       lines: card === edited ? none.fill(more - parts.length + 1 + rows + FIELD) : parts
         .map(part => part.lines.map(lines => lines + part.thumbs.length * THUMB.height))
@@ -1668,6 +1705,29 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
         {isMany ? <Text>⤓</Text> : (icon(color ? undefined : 'use') ?? 'Use')}
       </Button>,
       isMany,
+    )
+    const isAsked = asking?.cardsKey === cardsKey && asking.id === card.id && !picks && card !== edited
+    const start = snug(
+      <Button key={`start-${id}`} plain label="Start" onPress={() => (isAsked ? askStart($) : startCard($, cardsKey, card))}>
+        {icon(color ? undefined : 'start') ?? 'Start'}
+      </Button>,
+    )
+    // Opens upwards: the app draws the cards below over it. Over a card's last line, and lower where its text needs another
+    // line: the pane would cut the first card's.
+    const question = isAsked && (
+      <Box position="absolute" right={0} bottom={bodyColumns < 43 ? 2 : 3.2} padding={0.1} borderStyle="round" borderColor="rgba(0,0,0,0.08)" backgroundColor="rgba(0,0,0,0.12)">
+        <Box flexDirection="column" gap={0.8} width={Math.min(40, bodyColumns - 1)} borderStyle="round" borderColor="claude" backgroundColor="userMessageBackgroundHover" paddingX={1.4} paddingY={0.9}>
+          <Box flexDirection="column" gap={0.2}>
+            <Text bold>{asking!.question}</Text>
+            <Text>Are you sure you want to start this one now?</Text>
+          </Box>
+          <Box flexDirection="row" gap={1}>
+            <Box flexGrow={1} />
+            <Button key="start-no" label="Cancel" onPress={() => askStart($)} />
+            <Button key="start-yes" variant="primary" label="Start now" onPress={() => startCard($, cardsKey, card, true)} />
+          </Box>
+        </Box>
+      </Box>
     )
     // Always from the person's own text, so a second try does not start from the first one.
     const adjustName = card.original === undefined ? 'Adjust with AI' : 'Adjust again'
@@ -1788,6 +1848,11 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
         {isNamed ? named('Use', use, { right: 26 }, `use-${id}`) : use}
       </Box>,
+      !isMany && (
+        <Box flexShrink={0} width={4.3} marginY={-PAD / 2} alignItems="center" justifyContent="center">
+          {isNamed && !isAsked ? named('Start', start, { right: 31.3 }, `start-${id}`) : start}
+        </Box>
+      ),
     ]
     const light = !color && Svg && isRunning(card) && (
       <Box position="absolute" right={LIGHT_PLACE.right} top={LIGHT_PLACE.top}>
@@ -1830,6 +1895,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
         </Box>
         {light}
         {pick}
+        {question}
       </Box>
     )
   }
@@ -1891,7 +1957,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     // The space at the top and the bottom is for the buttons' names: the pane would cut them there, or scroll for them.
     <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
       {top}
-      {cards.length === 0 && <Text dimColor size="footnote">Save your ideas and tasks here. The Use button on a card puts it into the message box.</Text>}
+      {cards.length === 0 && <Text dimColor size="footnote">Save your ideas and tasks here. On a card, Start sends it to Claude right away, and Use puts it into the message box.</Text>}
       {Client && listed ? (
         <Box flexDirection="column">
           {/* As high as the app's own cards, by which the list finds the font. */}
@@ -2003,12 +2069,14 @@ export const register: Register = (on, options) => {
   })
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
+      turn = e.turnId
       endCards($)
       startCards($, card => card.over === undefined || isIn(card.text, e.text))
     }
     return next(e)
   })
   on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) turn = e.turnId
     if (e.agentId === undefined && e.index > 0) startCards($, card => card.over === e.turnId)
     return yield* next(e)
   })
@@ -2016,6 +2084,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const ended = await next(e)
     const ids = [...running]
+    if (e.agentId === undefined && turn === e.turnId) turn = undefined
     if (e.agentId !== undefined || ids.length === 0) return ended
     if (e.reason === 'answer')
       await enqueue(async () => {

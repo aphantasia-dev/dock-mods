@@ -7,7 +7,7 @@ import type { ClientModule } from 'claude-code'
 // `pick` is there while cards are selected to be combined: the place among them, or 0.
 // `isTagged` puts the tags on a line of their own. The buttons are below the text.
 // `icon` is its place in `pictures`: as it is, rewritten, and the two again but dim. Behind those are the one for adding
-// images, dim, and the ones for editing, Delete and Use. `thumbs` are a part's images in rows, null where there is no room for one: the app draws it then.
+// images, dim, and the ones for editing, Delete, Use and Start. `thumbs` are a part's images in rows, null where there is no room for one: the app draws it then.
 type Item = {
   id: number
   tags: { text: string; color: string; fill: string }[]
@@ -178,7 +178,7 @@ export const make = () => {
                 </Box>
               ) : (
                 <Box flexDirection="row" flexShrink={0} alignItems="center" gap={1}>
-                  {[6, isGhost ? (card.icon % 2) + 2 : card.icon, isGhost || card.isAdding ? 5 : 4, 7, 8].map(at => (
+                  {[6, isGhost ? (card.icon % 2) + 2 : card.icon, isGhost || card.isAdding ? 5 : 4, 7, 8, 9].map(at => (
                     <Box width={4.3} justifyContent="center">{drawing(at)}</Box>
                   ))}
                 </Box>

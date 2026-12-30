@@ -1052,6 +1052,22 @@ test('mods for all projects are at the right, a line after them, and in a narrow
   expect((await row(100)).hasLine).toBe(false)
 })
 
+test('the question in a new project names the mods that are on in all projects, and how to turn them off', async ($, on) => {
+  const all = shop(on, { 'clock@shop': [{ scope: 'user' }] })
+  all.put('C:/shop/clock/dock.json', { everywhere: true })
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(0)
+  expect(await picks(ui)).toEqual(['Timer: off', 'None', 'Use these'])
+  expect(await ui.find({ type: 'Text', text: /^Already on in all projects: Clock\. To turn one off everywhere, click its icon/ })).toBeTruthy()
+  await ui.press({ key: 'none' })
+  await ui.press({ key: 'mod-clock' })
+  await enter(all, 'D:\\Pay') // off now, so not named
+  expect(await picks(ui)).toEqual(['Timer: off', 'None', 'Use these'])
+  expect(await ui.find({ type: 'Text', text: /in all projects/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a mod can be switched for all projects at once, and what single projects said of it goes', async ($, on) => {
   const { ran, reload, clock, put, disk, store, state, flags, rests } = shop(on, { 'clock@shop': [{ scope: 'local', projectPath: 'D:\\Pay' }, { scope: 'local', projectPath: 'D:\\Gone' }] })
   flags.gone = 'D:\\Gone'

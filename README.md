@@ -17,7 +17,7 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 | | Mod | What it does |
 | :---: | :--- | :--- |
 | <img src="docs/icons/toolbar.svg" width="36" alt=""> | **[Toolbar](mod-dock)**<br>recommended | A slim row above the message box with an icon for each mod. Click an icon to turn that mod on or off. |
-| <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click puts a card into the message box. |
+| <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click starts a card right away, or puts it into the message box first. |
 | <img src="docs/icons/notes.svg" width="36" alt=""> | **[Notes](project-notes)** | A simple notepad beside the chat, with its own text for each project. |
 | <img src="docs/icons/notifications.svg" width="36" alt=""> | **[Notifications](notifications)** | A small popup with a sound when Claude has finished or waits for you, while you are in another program. |
 | <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
@@ -33,7 +33,7 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 
 <table>
   <tr>
-    <td align="center" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use"></td>
+    <td align="center" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start"></td>
     <td align="center" width="50%"><b>Notes</b><br><br><img src="docs/notes.png" width="360" alt="A notepad beside the chat"><br><br><b>Notifications</b><br><br><img src="docs/notification.png" width="340" alt="A popup that says: Project my-game has finished its work"></td>
   </tr>
 </table>

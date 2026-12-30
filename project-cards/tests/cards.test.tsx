@@ -1578,3 +1578,55 @@ test('updated in an open session, its tab gets what the version before did not h
   await $.session.start(START)
   expect(said.at(-1)?.path).toMatch(/^M/)
 })
+
+test('Start sends a card at once, and asks first while a task runs', async ($, on) => {
+  const { state } = world(on, { [CARDS]: [{ id: 1, text: 'Fix the jump' }, { id: 2, text: 'Build the snow level', images: [{ file: 'aaaaaa1.png', preview: 'AAAA' }] }] })
+  let status = 'idle'
+  let drop: string | undefined
+  const sent: any[] = []
+  on('session.info', () => ({ value: { state: { status } } }))
+  on('prompt.submit', (_: any, e: any) => (sent.push({ text: e.text, wait: e.wait, origin: e.origin }), drop ? { drop } : { text: e.text }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_: any, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: 'C:\\data' } }))
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  const lights = async () => (await ui.findAll({ type: 'Svg', in: 'list' })).filter((one: any) => one.props.alt === 'Running').length
+  const asks = async () => !!(await ui.find({ type: 'Button', key: 'start-yes' }))
+
+  state.box = 'half a message' // stays as it is
+  await ui.press({ key: 'start-1' })
+  expect(sent).toMatchObject([{ text: 'Fix the jump', origin: { kind: 'plugin', name: 'project-cards', asUser: true } }])
+  expect(await asks()).toBe(false)
+  await $.turn.start({ turnId: 't1', text: 'Fix the jump' })
+  expect(await lights()).toBe(1)
+
+  status = 'busy'
+  await ui.press({ key: 'start-2' })
+  expect(sent).toHaveLength(1)
+  expect(await seenText(ui)).toContain('A task is already running.')
+  await ui.press({ key: 'start-no' })
+  expect(await asks()).toBe(false)
+  expect(sent).toHaveLength(1)
+  await ui.press({ key: 'start-2' })
+  await ui.press({ key: 'start-yes' })
+  expect(sent[1]).toMatchObject({ text: expect.stringMatching(/^Build the snow level\nImage: .+\/aaaaaa1\.png$/), wait: false })
+  expect(await asks()).toBe(false)
+  expect(state.box).toBe('half a message')
+  expect(await lights()).toBe(1) // Claude gets it at the next step of its reply
+  for await (const _ of $.turn.step({ turnId: 't1', index: 1, model: 'm', messageCount: 1 } as any)) void _
+  expect(await lights()).toBe(2)
+  await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as any)
+  expect(await lights()).toBe(0)
+
+  status = 'idle'
+  drop = 'not now'
+  await ui.press({ key: 'start-2' })
+  expect(state.toasts.at(-1)).toBe('Not started: not now')
+  await $.turn.start({ turnId: 't2', text: 'something else' })
+  expect(await lights()).toBe(0)
+  await ui.unmount()
+})

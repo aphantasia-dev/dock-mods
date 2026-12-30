@@ -757,6 +757,7 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
       asked.set(name, !asked.get(name))
       $.ui.invalidate('ui.render')
     }
+    const everywhere = mods.filter(mod => isGlobal(mod.name) && mod.isOn).map(({ label }) => label)
     const picks = modsFor([...asked.keys()].filter(name => names.includes(name)), name => ({ isOn: asked.get(name) === true }))
     return (
       <Box flexDirection="column" rowGap={0.9} paddingBottom={0.3}>
@@ -788,6 +789,9 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
             <Button key="use" variant="primary" label="Use these" onPress={() => answer($, new Map(asked), true)} />
           </Box>
         </Box>
+        {everywhere.length > 0 && (
+          <Text dimColor size="footnote">{`Already on in all projects: ${everywhere.join(', ')}. To turn one off everywhere, click its icon in the toolbar later.`}</Text>
+        )}
       </Box>
     )
   }

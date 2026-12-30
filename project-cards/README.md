@@ -2,13 +2,14 @@
 
 Cards beside the chat in the Code tab of the Claude desktop app, for the ideas and tasks of a project. Each project has its own.
 
-<img src="../docs/cards.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete and use">
+<img src="../docs/cards.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start">
 
 ## What it does
 
 - **Cards:** separate ideas or tasks that you can edit, drag into order, combine and delete. **Undo** takes back your last 10 changes, one at a time.
 - **Archive:** keeps the last 50 cards you deleted in each project. You can restore them or delete them forever.
-- **Use:** puts a card into the message box. Once you send it, the card shows a green light while Claude works on it, and is marked as done afterwards.
+- **Start:** sends a card to Claude right away. If a task is already running, it asks you first.
+- **Use:** puts a card into the message box, so you can change it before you send it. Once you send it, the card shows a green light while Claude works on it, and is marked as done afterwards.
 - **Adjust with AI:** Claude rewrites a card so that it works better as a prompt. Your own text is kept and can be brought back.
 - **Images:** add pictures to a card. The mod keeps its own copies, and deletes them once neither a card, **Undo** nor the archive needs them.
 
