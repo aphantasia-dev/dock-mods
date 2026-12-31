@@ -2,7 +2,7 @@
 
 A simple notepad beside the chat in the Code tab of the Claude desktop app. Each chat has its own text, and below it you can read those of the project's other chats.
 
-<img src="../docs/notes.png" width="420" alt="A notepad beside the chat">
+<img src="../docs/notes.png" width="420" alt="A notepad beside the chat, with the notes of another chat below it">
 
 ## What it does
 

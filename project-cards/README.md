@@ -1,8 +1,8 @@
 # Cards (`project-cards`)
 
-Cards beside the chat in the Code tab of the Claude desktop app, for the ideas and tasks of a project. Each project has its own.
+Cards beside the chat in the Code tab of the Claude desktop app, for the ideas and tasks of a project. All chats with the same project folder share them.
 
-<img src="../docs/cards.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start">
+<img src="../docs/cards.png" width="420" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start. Below them, in blue, a card from another chat">
 
 ## What it does
 
@@ -14,6 +14,12 @@ Cards beside the chat in the Code tab of the Claude desktop app, for the ideas a
 - **Waiting cards:** when something outside holds up your work, such as a website that is down, Claude asks whether to save the rest as a card. Press **Start** on it later. If it still has to wait, the card stays.
 - **Adjust with AI:** Claude rewrites a card so that it works better as a prompt. Your own text is kept and can be brought back.
 - **Images:** add pictures to a card. The mod keeps its own copies, and deletes them once neither a card, **Undo** nor the archive needs them.
+
+## Cards and chats
+
+- **Your own first.** Cards from the project's other chats are blue and stand below your own, under **From other chats**. Each shows the name of its chat, and a click on that name opens it. Lists with 60 or more cards leave the names out.
+- **Without a folder,** a chat shows only its own cards.
+- **Deleting a chat deletes its cards** for good, also from the archive. Closing or archiving a chat keeps them. Cards from before version 0.11 stay.
 
 ## Install
 
@@ -46,7 +52,6 @@ Type these into the message box:
 ## Good to know
 
 - When a chat without a folder moves to a project, its cards come along.
-- A card belongs to the chat it was made in, and all chats with the same project folder show it. The ones from other chats are blue and stand below your own, with the name of their chat, and a click on that name goes there. A chat without a folder shows only its own. Delete that chat, and its cards go for good, also from the archive. Closing or archiving it keeps them. Cards from before version 0.11 stay.
 - Images and jumping to another session work on Windows only.
 - Cards and images stay on your computer, in Claude's plugin folder. **Adjust with AI** sends the text of that one card to Claude and counts towards your usage.
 - You can change where new cards go, how much of a long card is shown, what happens to finished cards, whether Claude offers waiting cards, and which model adjusts a card.

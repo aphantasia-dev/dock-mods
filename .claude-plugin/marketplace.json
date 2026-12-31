@@ -1,11 +1,11 @@
 {
   "name": "dock-mods",
-  "owner": { "name": "dock-mods" },
+  "owner": { "name": "aphantasia-dev" },
   "plugins": [
-    { "name": "mod-dock", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "mod-dock" } },
-    { "name": "project-cards", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-cards" } },
-    { "name": "project-notes", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-notes" } },
-    { "name": "notifications", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "notifications" } },
-    { "name": "game-overlay", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "game-overlay" } }
+    { "name": "mod-dock", "description": "Toolbar (recommended): an icon for each mod above the message box, to turn it on or off, with all settings in one place", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "mod-dock" } },
+    { "name": "project-cards", "description": "Cards beside the chat for your ideas and tasks. One click starts one", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-cards" } },
+    { "name": "project-notes", "description": "A notepad beside the chat, with its own text for each chat", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "project-notes" } },
+    { "name": "notifications", "description": "A popup when Claude has finished or waits for you, while you are in another program (Windows)", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "notifications" } },
+    { "name": "game-overlay", "description": "Your chats, cards and notes over a game, opened with Ctrl+Shift+Space (Windows)", "source": { "source": "git-subdir", "url": "https://github.com/aphantasia-dev/dock-mods.git", "path": "game-overlay" } }
   ]
 }

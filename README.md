@@ -14,10 +14,10 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 
 ## The mods
 
-| | Mod | What it does |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Mod | What it does |
 | :---: | :--- | :--- |
 | <img src="docs/icons/toolbar.svg" width="36" alt=""> | **[Toolbar](mod-dock)**<br>recommended | A slim row above the message box with an icon for each mod. Click an icon to turn that mod on or off. |
-| <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click starts a card right away, or puts it into the message box first. When something has to wait, such as a website that is down, Claude offers to save it as a card. |
+| <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click starts a card right away, or puts it into the message box first. Cards from the project's other chats stand below, in blue. When something has to wait, such as a website that is down, Claude offers to save it as a card. |
 | <img src="docs/icons/notes.svg" width="36" alt=""> | **[Notes](project-notes)** | A simple notepad beside the chat, with its own text for each chat. Below it you can read the notes of the other chats in the project. |
 | <img src="docs/icons/notifications.svg" width="36" alt=""> | **[Notifications](notifications)** | A small popup with a sound when Claude has finished or waits for you, while you are in another program. |
 | <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
@@ -28,14 +28,14 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
   <sub>Game in the background: <a href="https://commons.wikimedia.org/wiki/File:Ace_Combat_7_Skies_Unknown_gameplay.png">Ace Combat 7: Skies Unknown</a> © Bandai Namco Entertainment America, <a href="https://creativecommons.org/licenses/by/3.0">CC BY 3.0</a>, darkened and shown with our overlay on top. Not affiliated with or endorsed by Bandai Namco.</sub>
 </p>
 
-<details>
+<details open>
 <summary><b>See them in action</b></summary>
 <br>
 
 <table>
   <tr>
-    <td align="center" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start"></td>
-    <td align="center" width="50%"><b>Notes</b><br><br><img src="docs/notes.png" width="360" alt="A notepad beside the chat"><br><br><b>Notifications</b><br><br><img src="docs/notification.png" width="340" alt="A popup that says: Project my-game has finished its work"></td>
+    <td align="center" valign="top" width="50%"><b>Cards</b><br><br><img src="docs/cards.png" width="360" alt="Cards beside the chat, each with buttons to edit, adjust, add an image, delete, use and start. Below them, in blue, a card from another chat"></td>
+    <td align="center" valign="top" width="50%"><b>Notes</b><br><br><img src="docs/notes.png" width="360" alt="A notepad beside the chat, with the notes of another chat below it"><br><br><b>Notifications</b><br><br><img src="docs/notification.png" width="340" alt="A popup that says: Project my-game has finished its work"></td>
   </tr>
 </table>
 
@@ -51,7 +51,7 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 | :--- | :--- | :--- |
 | **Add a mod** | Click its icon | Install it yourself |
 | **Turn it on or off in a project** | Click its icon | Use Claude's plugin commands |
-| **New project** | It asks which mods you want | Mods stay as you installed them |
+| **New project** | It asks which mods you want, before Claude starts | Mods stay as you installed them |
 | **Change settings** | Switches and sliders in a panel | Type commands, such as `/cards settings` |
 | **Update** | A blue dot tells you, one click updates | Type commands in a terminal |
 
@@ -150,10 +150,15 @@ The **Update** button came with version 0.5.0 of the toolbar. If yours is older,
 
 - **Windows is what these were built and tested on**, with Claude Code 2.1.358. macOS and Linux are untested. The overlay, Notifications, adding images to cards, opening them and jumping to another session work on Windows only.
 - **For the desktop app.** The toolbar shows nothing in a terminal.
+- **Cards and notes belong to the chat you made them in.** All chats with the same project folder show them. If you delete that chat, its cards and notes are deleted too. Closing or archiving it keeps them.
 - **Your text stays on your computer.** The one exception is **Adjust with AI**, which sends the text of that card to Claude through your own account.
 - **The toolbar looks for updates on GitHub.** It only reads version numbers and sends nothing about you or your projects.
 - **Like every mod, they run with your permissions.** The code is all here to read, except for two files of the overlay that are [Microsoft's own](game-overlay#good-to-know).
 - **This is an unofficial project**, not made by Anthropic.
+
+## Questions, ideas or problems?
+
+[Open an issue](https://github.com/aphantasia-dev/dock-mods/issues) and say which mod it is about. Its version is on its settings page.
 
 ## License
 
