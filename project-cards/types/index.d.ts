@@ -3,8 +3,10 @@
 export type Picture = { file: string; preview: string; part?: number }
 // `original` is what the person wrote, on a card whose `text` Claude rewrote.
 // `done` is there once Claude finished a reply to it.
+// `waits` is what outside holds its work up, such as GitHub, on a card that Claude offered.
+// `chat` is the one it was made in, by the app's id, and it goes with it. Without one, as outside the app, it stays.
 // `parts` are the cards it was combined from, as they were. Its text has theirs with a line --- between them.
-export type Card = { id: number; text: string; original?: string; done?: true; images?: Picture[]; parts?: Omit<Card, 'images'>[] }
+export type Card = { id: number; text: string; original?: string; done?: true; waits?: string; chat?: string; images?: Picture[]; parts?: Omit<Card, 'images'>[] }
 export type Place = { card: Card; index: number }
 // What Undo takes back, one press each: `was` are the cards that were deleted, moved or changed, as they were and where they
 // stood. After combining or splitting, `made` are the ones that go again.

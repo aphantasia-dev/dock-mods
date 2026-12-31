@@ -12,6 +12,7 @@ import type { Field, Settings, Value } from './settings'
 import { heldKeys, hearKeys, tellKeys } from './listen'
 import { make as keyField } from './keys'
 import { make as slider } from './slider'
+import { tellStart } from './start'
 import { check, hasUpdate, newsOf, updateMod, versionIn } from './updates'
 import type { News } from './updates'
 
@@ -75,7 +76,7 @@ const tile = (mod: Mod, hasLight = true) => {
     `<svg ${SVG} viewBox="0 0 26 26"><style>path{${LINES};stroke:${dark}}text{fill:${dark};font:600 12px "Segoe UI",system-ui,sans-serif;text-anchor:middle}${blink}` +
     `@media (prefers-color-scheme:light){path{stroke:${light}}text{fill:${light}}.on{fill:#3f9a4b}.busy{fill:#c27400}}</style>` +
     `<rect width="26" height="26" rx="7" fill="#898989" fill-opacity="${mod.isOn ? 0.34 : 0.14}"/>` +
-    (mod.path ? `<path transform="translate(5.6 6.4) scale(.617)" d="${mod.path}"/>` : `<text x="13" y="18.2">${letterOf(mod)}</text>`) +
+    (mod.path ? `<path transform="translate(5.6 6.4) scale(.617)" d="${mod.path}"/>` : ([...mod.icon].length > 1 ? `<text x="13" y="17.4" style="font-size:9.5px">${letterOf(mod)}</text>` : `<text x="13" y="18.2">${letterOf(mod)}</text>`)) +
     (hasLight ? `<rect x="8" y="2.5" width="10" height="2" rx="1" ${mod.isBusy ? 'class="busy"' : mod.isOn ? 'class="on" fill="#62b56d"' : 'fill="#898989"'}/>` : '') +
     '</svg>'
   )
@@ -121,6 +122,7 @@ let note: { of: string; text: string; isError: boolean } | undefined
 
 // Plugins seen drawing above or beside the message box.
 const seen = new Set<string>()
+const waiting = atom({ plugin: 'mod-dock', key: 'waiting' } as const, null as string | null)
 const kept = atom({ plugin: 'mod-dock', key: 'seen' } as const, [] as string[]) // for when this mod starts anew in between
 
 // What Claude can turn on and off for real, and the rest: a mod handed to one session as a folder, which only rests.
@@ -129,7 +131,32 @@ let last = '' // what the row was last drawn from
 let resting: string[] = []
 let asleep = new Map<string, number>() // those that are off here and still loaded, since they can rest, and from when on
 const SLEEP_MS = 300_000
+const waking = new Set<string>() // picked, and Claude's settings do not say so yet
 let ownId = SELF
+// Mods from the same place as the dock show all their settings here. One from elsewhere starts off, and has only its version and the way out.
+const isOurs = (name: string) => {
+  const one = found.find(one => one.name === name)
+  return !ownId.includes('@') || !one || one.id.endsWith(ownId.slice(ownId.lastIndexOf('@')))
+}
+let met: string[] | undefined // the mods this toolbar has come across, by id, in that order
+let preloaded: string[] = [] // see `preload`
+// One without a picture has its first letter, and one that came later and starts with the same has two.
+const spelled = new Map<string, string>()
+const spell = () => {
+  spelled.clear()
+  const taken = new Set<string>()
+  const place = (name: string) => (met ?? []).findIndex(id => id.slice(0, id.lastIndexOf('@')) === name) + 1 || Infinity
+  const names = [...folders.keys()].filter(name => name !== SELF && ownerOf(name) === name && cards.get(name)?.path === undefined)
+  for (const name of names) if (cards.get(name)?.icon) taken.add(cards.get(name)!.icon!)
+  for (const name of names.sort((a, b) => place(a) - place(b) || a.localeCompare(b))) {
+    if (cards.get(name)?.icon) continue
+    const [first = '?', ...rest] = labelOf(name)
+    const next = labelOf(name).split(' ').slice(1).map(word => word[0] ?? '')
+    const one = [first.toUpperCase(), ...[...next, ...rest, ...'23456789'].filter(letter => letter.trim()).map(letter => first.toUpperCase() + letter.toLowerCase())].find(one => !taken.has(one)) ?? first
+    taken.add(one)
+    spelled.set(name, one)
+  }
+}
 const folders = new Map<string, string>()
 // What was asked for and is not so yet: the app takes some seconds, a minute at most, or until Claude has answered.
 const wanted = new Map<string, { isOn: boolean; at: number; isTold?: boolean; isBrought?: boolean; isSeen?: boolean }>() // `isSeen`: not pressed here
@@ -142,7 +169,7 @@ let projectName = ''
 type Choice = { mods: Record<string, boolean>; version: number; folders: Record<string, number> }
 
 // A project nobody has chosen for yet: what the panel that asks has picked so far, by name. The app keeps a new folder for each
-// session that has none, which is not worth a question.
+// session that has none, so each of those is asked for too.
 let question: { project: string; picks: Map<string, boolean> } | undefined
 let newProjects = 'Ask me'
 let isDrawn = false // the desktop app shows this session: no other one is asked or changed
@@ -185,12 +212,15 @@ const isLoaded = (rows: Row[], name: string) => rows.some(row => row.name === na
 const isAwake = (rows: Row[], name: string) => isLoaded(rows, name) && !asleep.has(name)
 
 // Compares what was asked for with what is loaded, and tells the mods which of them are to rest.
+let telling: Promise<unknown> = Promise.resolve() // what mods say to Claude at the start of a chat, for those that came or went later
 const settle = async ($: EngineInterface) => {
   const rows = await rowsOf($)
   for (const [name, one] of wanted) {
     if (isAwake(rows, name) === one.isOn) {
       wanted.delete(name)
       $.ui.invalidate('ui.render')
+      const real = realOf(rows, name)
+      if (real && !canRest(name)) telling = telling.then(() => tellStart($, real.id, labelOf(name), one.isOn, root)).catch(error => $.ui.log(String(error), { to: 'debug' }))
     } else if (!one.isTold && (await $.clock.now()) - one.at > LATE_MS) {
       one.isTold = true
       $.ui.toast(`${labelOf(name)} turns ${one.isOn ? 'on' : 'off'} when Claude is done, or when you open this session again.`)
@@ -252,11 +282,55 @@ const find = async ($: EngineInterface) => {
   for (const { name, folder } of found) folders.set(name, folder)
   cardFrom.clear() // a mod read from a folder on this computer is in the same one after an update
   await readCards($)
+  spell()
 }
 
 // Switches a mod that rests while it is loaded only in the settings. Else the app has to load it, which it does in all open
 // sessions once its list changes; `brought` says when that was.
 const isLight = (rows: Row[], name: string, isOn: boolean) => canRest(name) && (!isOn || isLoaded(rows, name))
+// One that can rest and was used once is on for all projects from then on, which here means only that each new chat has it at hand
+// and at rest: the app would take up to a minute to load it once it is picked. What was chosen says whether it is on, and Claude's own
+// lists stay as they are, unless they keep it from being loaded.
+const isOnHere = async ($: EngineInterface, { id }: Found, choice: Choice | undefined, isIn: boolean) => {
+  if (!preloaded.includes(id)) return isSetOn($, id, root)
+  const said = await setHere($, id, root)
+  return (isIn || said !== false) && (choice?.mods[id] ?? said ?? false)
+}
+const preload = async ($: EngineInterface) => {
+  if (wanted.size > 0 || question) return
+  const rows = await rowsOf($)
+  for (const { id, name, isEverywhere } of found) {
+    if (!canRest(name) || isGlobal(name) || isEverywhere || preloaded.includes(id) || !realOf(rows, name) || !isAwake(rows, name)) continue
+    await $.store.set('preloaded', (preloaded = [...preloaded, id]))
+    await installEverywhere($, id, root).catch(async error => {
+      $.ui.log(String(error), { to: 'debug' })
+      await $.store.set('preloaded', (preloaded = preloaded.filter(one => one !== id)))
+    })
+  }
+}
+// A mod from elsewhere that was just installed for all projects is turned off again, so that each project has only what was picked there.
+const meet = async ($: EngineInterface) => {
+  const known = (await $.store.get('met')) as string[] | undefined
+  const fresh = found.filter(({ id }) => !known?.includes(id))
+  met = [...(known ?? []), ...fresh.map(({ id }) => id)]
+  if (fresh.length === 0) return
+  await $.store.set('met', met)
+  spell()
+  if (!known) return // these were there before the toolbar looked
+  for (const { id, name, isOnEverywhere } of fresh) {
+    if (isOurs(name) || !isOnEverywhere) continue
+    wanted.set(name, { isOn: false, at: await $.clock.now() })
+    await settle($)
+    $.ui.invalidate('ui.render')
+    await switchEverywhere($, id, false, root).then(
+      () => $.ui.toast(`${labelOf(name)} is new and starts off. Turn it on with its icon.`),
+      error => {
+        $.ui.log(String(error), { to: 'debug' })
+        wanted.delete(name)
+      },
+    )
+  }
+}
 const broughtAt = async ($: EngineInterface, id: string) => ((await $.store.get(`brought:${id}`)) as number | undefined) ?? -LATE_MS
 const PASSING_MS = 10_000
 const turn = async ($: EngineInterface, one: Found, isOn: boolean, isFull = false) => {
@@ -274,10 +348,11 @@ const bring = async ($: EngineInterface, one: Found) => {
 
 // Has the app unload those that have slept long enough, in all open sessions. The first session to get there does it.
 const unload = async ($: EngineInterface) => {
+  if (question) return
   const now = await $.clock.now()
   for (const one of found) {
     const since = asleep.get(one.name)
-    if (since === undefined || now - since < SLEEP_MS || wanted.has(one.name) || now - (await broughtAt($, one.id)) < LATE_MS) continue
+    if (since === undefined || preloaded.includes(one.id) || now - since < SLEEP_MS || wanted.has(one.name) || now - (await broughtAt($, one.id)) < LATE_MS) continue
     asleep.set(one.name, now) // the next try, should it fail
     await turn($, one, false, true).catch(error => $.ui.log(String(error), { to: 'debug' }))
   }
@@ -292,6 +367,8 @@ const load = async ($: EngineInterface) => {
   const repo = await $.session.repo().catch(() => null)
   project = normalize(repo?.root ?? root)
   projectName = (repo?.root ?? root).split(/[\\/]/).filter(Boolean).at(-1) ?? project
+  met = ((await $.store.get('met')) as string[] | undefined) ?? met
+  preloaded = ((await $.store.get('preloaded')) ?? []) as string[]
   await find($)
   const rows = await rowsOf($)
   // One that is on here and not loaded, as when the app was still unloading it, is on its way.
@@ -302,7 +379,7 @@ const load = async ($: EngineInterface) => {
     const { id, name } = one
     const isIn = isLoaded(rows, name)
     if (!realOf(rows, name) || !(canRest(name) || (choice?.mods[id] && !isIn))) continue
-    const isOn = await isSetOn($, id, root)
+    const isOn = waking.has(name) || (await isOnHere($, one, choice, isIn))
     if (!isOn && wanted.get(name)?.isSeen) wanted.delete(name) // turned off again where it was turned on
     // Unloading a mod turns it on for a moment, which another session is not to take for the person's word.
     const isPassing = isOn && canRest(name) && !wanted.has(name) && now - (await broughtAt($, id)) < PASSING_MS
@@ -316,7 +393,7 @@ const load = async ($: EngineInterface) => {
   usual = (await $.store.get('usual')) as string[] | undefined
   ownId = await idOf($, SELF).catch(() => ownId)
   await readNews($)
-  const state = JSON.stringify([found, rows, [...news], [...cards], [...asleep.keys()], [...wanted.keys()]])
+  const state = JSON.stringify([found, rows, [...news], [...cards], [...asleep.keys()], [...wanted.keys()], isHeld])
   if (state !== last) $.ui.invalidate('ui.render')
   last = state
   await settle($)
@@ -333,7 +410,9 @@ const follow = async ($: EngineInterface, ids: string[]) => {
   for (const one of found.filter(({ id, name }) => ids.includes(id) && !isGlobal(name))) {
     const choice = (await $.store.get(`mods:${project}`)) as Choice
     const isOn = choice.mods[one.id]
-    if (isOn === undefined || (await isSetOn($, one.id, root)) === isOn) continue
+    const said = await setHere($, one.id, root)
+    const isSet = preloaded.includes(one.id) ? isOn && (isLoaded(await rowsOf($), one.name) ? said !== false : said === true) : await isSetOn($, one.id, root)
+    if (isOn === undefined || isSet === isOn) continue
     if (wanted.get(one.name)?.isOn !== isOn) wanted.set(one.name, { isOn, at: await $.clock.now() })
     await settle($)
     $.ui.invalidate('ui.render')
@@ -346,7 +425,10 @@ const follow = async ($: EngineInterface, ids: string[]) => {
       await choose($, ({ mods: { [one.id]: _, ...mods } }) => ({ mods }))
     }
   }
+  isSwitching = false
+  waking.clear()
   await load($)
+  stir()
 }
 
 // A folder of the project that has not followed yet: a new worktree, or one where another window made the choice.
@@ -356,6 +438,7 @@ const catchUp = async ($: EngineInterface) => {
   if (!choice) return decide($)
   if (question) {
     question = undefined // answered in another window
+    isSwitching = choice.folders[folder] !== choice.version
     $.ui.invalidate('ui.render')
   }
   if (choice.folders[folder] === choice.version) return
@@ -376,19 +459,82 @@ const decide = async ($: EngineInterface) => {
     picks.set(name, said ?? (isUsual(name) && (newProjects !== 'Start with none' || NO_FOLDER.test(`${project}/`))))
   }
   if (picks.size === 0 || (await $.store.get(`mods:${project}`))) return
-  if (newProjects !== 'Ask me' || NO_FOLDER.test(`${project}/`)) return follow($, await apply($, picks))
+  if (newProjects !== 'Ask me') return follow($, await apply($, picks))
   if (question?.project === project && [...question.picks.keys()].join() === [...picks.keys()].join()) return
   question = { project, picks }
   $.ui.invalidate('ui.render')
 }
 const answer = async ($: EngineInterface, picks: Map<string, boolean>, isKept: boolean) => {
+  const wasHeld = isHeld
+  isSwitching = isAnswering = true
+  try {
+    await accept($, picks, isKept)
+    if (wasHeld) await sendAgain($, 'Chose the mods for this project')
+  } finally {
+    isSwitching = isAnswering = false
+  }
+}
+const accept = async ($: EngineInterface, picks: Map<string, boolean>, isKept: boolean) => {
   // The first answer is what the next project starts with, until the settings say otherwise.
   if (isKept && !usual) await setUsual($, [...picks].flatMap(([name, isOn]) => (isOn ? [name] : [])))
   const ids = await apply($, picks)
   await enqueue(() => follow($, ids))
 }
+
+// Claude's first answer in a new project waits until its mods are chosen, and says so in the chat. The app loads no mod while Claude is
+// at work: where some have to load or go, this round ends without asking Claude, and a message of this mod's starts the next.
+const WAITS = '## ⏳ Waiting for your mod selection\n\n**Pick your mods above the message box**, then click **Use these** or **None**. Claude continues right after.'
+const SHOWN_MS = 5000 // a chat that nobody looks at, and so shows no question, goes on after this
+const CHOOSE_MS = 600_000
+const THERE_MS = 30_000
+let isFirst = true
+let isAsked = false // by the person, and Claude has not begun
+let isHeld = false
+let isSwitching = false
+let isAnswering = false
+// A hook may wait only for seconds by itself, but as long as it wants for a program: this one writes a line each second.
+const seconds = ($: EngineInterface) => $.process.spawn({ argv: ['ping', /^[a-z]:/i.test($.plugin.root) ? '-n' : '-c', '700', '127.0.0.1'] })
+let stirred: (() => void)[] = []
+const stir = () => stirred.splice(0).forEach(done => done()) // something was chosen or loaded: whoever waits looks at once
+const until = async ($: EngineInterface, signal: AbortSignal, ms: number, isSo: () => boolean) => {
+  const start = await $.clock.now()
+  const lines = seconds($)[Symbol.asyncIterator]()
+  try {
+    let line = lines.next()
+    while (!isSo()) {
+      if (signal.aborted || (await $.clock.now()) - start > ms) return false
+      const read = await Promise.race([line, new Promise<undefined>(done => stirred.push(() => done(undefined)))])
+      if (read?.done) return isSo()
+      if (read) line = lines.next()
+    }
+    return true
+  } finally {
+    void lines.return?.()
+  }
+}
+const changes = () => {
+  const of = (isOn: boolean) => [...wanted].filter(([, one]) => one.isOn === isOn).map(([name]) => labelOf(name)).join(', ')
+  return { added: of(true), gone: of(false) }
+}
+const sendAgain = async ($: EngineInterface, consent?: string) => {
+  const start = await $.clock.now()
+  for await (const _ of seconds($)) {
+    const late = (await $.clock.now()) - start
+    if (wanted.size > 0) await enqueue(() => load($))
+    if ((await read($, waiting)) === null ? !isHeld : wanted.size === 0 || late > THERE_MS) break
+  }
+  const text = await read($, waiting)
+  if (text === null) return
+  await telling
+  await update($, waiting, () => null)
+  const sent = await $.prompt.submit({ text, ...(consent && { consent }) }).catch(error => ({ drop: String(error) }))
+  if (!sent.drop) return
+  $.ui.log(sent.drop, { to: 'debug' })
+  const { isFilled } = await $.prompt.fill({ text })
+  $.ui.toast(isFilled ? 'Your mods are ready. Press Enter so that Claude goes on.' : 'Your mods are ready. Please send your message again.')
+}
 // Until the person says which ones: those installed for all projects.
-const isUsual = (name: string) => usual?.includes(name) ?? found.some(one => ownerOf(one.name) === name && one.isEverywhere)
+const isUsual = (name: string) => usual?.includes(name) ?? found.some(one => ownerOf(one.name) === name && one.isOnEverywhere && !preloaded.includes(one.id))
 const setUsual = async ($: EngineInterface, names: string[]) => {
   usual = names
   await $.store.set('usual', names)
@@ -399,7 +545,9 @@ const tick = async ($: EngineInterface) => {
   await load($)
   if (isDrawn) {
     void lookUp($, [...news.keys()], HOUR_MS)
+    await meet($)
     await unload($)
+    await preload($)
   }
   await catchUp($)
 }
@@ -431,7 +579,7 @@ const modsFor = (names: string[], stateIn: (name: string) => { isOn: boolean; is
   return names.map(name => {
     const { path, icon } = cards.get(name) ?? {}
     const isPicture = typeof path === 'string' && PATH.test(path) && (left -= path.length) >= 0
-    return { name, label: labelOf(name), icon: icon ?? labelOf(name)[0]!, ...(isPicture && { path }), ...stateIn(name) }
+    return { name, label: labelOf(name), icon: icon ?? spelled.get(name) ?? labelOf(name)[0]!, ...(isPicture && { path }), ...stateIn(name) }
   })
 }
 
@@ -451,7 +599,13 @@ const apply = async ($: EngineInterface, picks: Map<string, boolean>, now?: numb
     folders: { ...folders, [normalize(root)]: version + 1 },
   }))
   question = undefined
+  // One that only rests is there at once, before Claude's settings say so.
+  for (const { name, isOn } of real) {
+    if (isOn && isLight(rows, name, true)) waking.add(name), asleep.delete(name)
+    else waking.delete(name)
+  }
   await settle($)
+  stir()
   $.ui.invalidate('ui.render')
   return real.map(({ id }) => id)
 }
@@ -531,7 +685,8 @@ const leave = async ($: EngineInterface, mod: Mod) => {
       if (!isSelf) {
         const now = await $.clock.now()
         for (const { name } of parts) wanted.set(name, { isOn: false, at: now }) // so it rests until the app has unloaded it
-        await $.store.set('removed', [...removed, { mod, ids: parts.map(({ id, isEverywhere }) => ({ id, isEverywhere })) }])
+        await $.store.set('removed', [...removed, { mod, ids: parts.map(({ id, isEverywhere }) => ({ id, isEverywhere: isEverywhere && !preloaded.includes(id) })) }])
+        await $.store.set('preloaded', (preloaded = preloaded.filter(one => !parts.some(({ id }) => id === one))))
       }
     } catch (error) {
       $.ui.log(String(error), { to: 'debug' })
@@ -763,8 +918,8 @@ const drawRow = async ($: EngineInterface, e: any, next: any) => {
       <Box flexDirection="column" rowGap={0.9} paddingBottom={0.3}>
         <Box flexDirection="row" alignItems="center" columnGap={GAP}>
           <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
-            <Text weight="medium" wrap="truncate-end">New project: {projectName}</Text>
-            <Text dimColor size="footnote">Which mods do you want here? You can change it later with their icons.</Text>
+            <Text weight="medium" wrap="truncate-end">{NO_FOLDER.test(`${project}/`) ? 'New chat without a folder' : `New project: ${projectName}`}</Text>
+            <Text dimColor size="footnote">{isHeld ? 'Which mods do you want here? Claude starts once you have chosen.' : 'Which mods do you want here? You can change it later with their icons.'}</Text>
           </Box>
           <Box width={0} height={1}>
             {hasNames && named(settings, { right: 0 })}
@@ -863,7 +1018,7 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
               <Box flexDirection="column" flexGrow={1} flexShrink={1} gap={0}>
                 <Text>{mod.label}</Text>
                 <Text dimColor size="footnote" wrap="truncate-end">
-                  {contents(mod.name, fields) || 'No settings'}
+                  {isOurs(mod.name) ? contents(mod.name, fields) || 'No settings' : 'Made by someone else'}
                 </Text>
               </Box>
               {idsOf(loaded, mod.name).some(id => hasUpdate(news.get(id))) && (
@@ -903,7 +1058,7 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
 
   const settings = await settingsOf($, at)
   const all = await rowsOf($)
-  const { fields, hidden, values } = settings
+  const { fields, hidden, values } = isOurs(at) ? settings : { ...settings, fields: [], hidden: [] }
   const { groups, loose } = grouped(at, fields)
   const isSlider = (key: string, { type, min, max }: Field) => type === 'number' && min !== undefined && max !== undefined && cards.get(at)?.sliders?.[key] !== undefined
   const keys = cards.get(at)?.keys
@@ -1145,8 +1300,8 @@ const drawPane = async ($: EngineInterface, e: any, next: any) => {
     </Box>,
     [
       (known || version) && boxed(undefined, [versionRow()]),
-      test && boxed(undefined, [testRow(test)]),
-      fields.length + hidden.length === 0 && <Text dimColor>This mod has no settings.</Text>,
+      test && isOurs(at) && boxed(undefined, [testRow(test)]),
+      fields.length + hidden.length === 0 && <Text dimColor>{isOurs(at) ? 'This mod has no settings.' : 'This mod was made by someone else, so its own settings are not shown here.'}</Text>,
       boxed(undefined, loose.map(row)),
       ...groups.map(group => boxed(group.title, group.fields.map(row))),
       hidden.length > 0 && (
@@ -1172,6 +1327,7 @@ export const register: Register = (on, options) => {
   newProjects = String(options.newProjects ?? 'Ask me')
 
   on('session.start', async ($, e, next) => {
+    await load($).catch(() => undefined) // before the others start: one that is to rest shows nothing meanwhile
     const started = await next(e)
     await $.command.register({ name: 'mods', description: 'Turn a mod on or off, or open the panel and the settings', argumentHint: '[mod | open | close | settings | updates]', immediate: true })
     await update($, height, () => size.height)
@@ -1179,6 +1335,7 @@ export const register: Register = (on, options) => {
     await $.ui.close({ id: OLD_PANE }).catch(() => undefined)
     await startPanel($)
     void enqueue(() => catchUp($))
+    if ((await read($, waiting)) !== null) $.clock.after(0, () => void sendAgain($).catch(() => undefined)) // this mod started anew in between
     // The project can change, and another window can have it open too.
     $.clock.every(2000, () => void enqueue(() => tick($)))
     return started
@@ -1193,6 +1350,48 @@ export const register: Register = (on, options) => {
       if ((await $.clock.now()) - opened < 1000) $.clock.after(0, () => void startSettings($).catch(() => undefined))
     }
     return next(e)
+  })
+
+  on('prompt.submit', ($, e, next) => {
+    if (isFirst && !e.turnId && ['composer', 'sdk', 'unclassified'].includes(e.origin.kind)) {
+      isFirst = false
+      isAsked = true
+    }
+    return next(e)
+  })
+  on('turn.step', async function* ($, e, next) {
+    const isNew = isAsked && !e.agentId && newProjects === 'Ask me' && project !== '' && !(await $.store.get(`mods:${project}`))
+    if (!e.agentId) isAsked = false
+    if (!isNew || !(await until($, next.signal, SHOWN_MS, () => question !== undefined))) return yield* next(e)
+    isHeld = true
+    $.ui.invalidate('ui.render')
+    let isAgain = false
+    let added = ''
+    let gone = ''
+    try {
+      yield { kind: 'text', index: 0, text: WAITS }
+      const isChosen = await until($, next.signal, CHOOSE_MS, () => !question && (!isSwitching || wanted.size === 0))
+      ;({ added, gone } = changes())
+      isAgain = isChosen && !next.signal.aborted && added + gone !== ''
+      if (isAgain) await update($, waiting, () => `${added && `Turned on: ${added}. `}${gone && `Turned off: ${gone}. `}Please answer my message above.`)
+    } finally {
+      isHeld = false // also after a Stop
+    }
+    $.ui.invalidate('ui.render')
+    if (isAgain) {
+      const text = `\n\n${[added && `Turning on: **${added}**`, gone && `Turning off: **${gone}**`].filter(Boolean).join('  \n')}`
+      yield { kind: 'text', index: 0, text }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      if (!isAnswering) $.clock.after(0, () => void sendAgain($).catch(() => undefined)) // chosen in another window
+      return { turnId: e.turnId, index: e.index, answer: WAITS + text, toolUses: [], stopReason: 'end_turn', usage: null }
+    }
+    // Claude's own answer comes as the next blocks of the same one.
+    const answered = next(e)
+    for (;;) {
+      const { value, done } = await answered.next()
+      if (done) return value
+      yield 'index' in value ? { ...value, index: value.index + 1 } : value
+    }
   })
 
   on('ui.message', hear)

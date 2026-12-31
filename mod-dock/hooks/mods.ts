@@ -4,7 +4,7 @@ import { keepSettings } from './settings'
 // Which mods there are, and turning one on or off in one project or taking it out of all, the way Claude itself does it.
 // Nothing in here deletes, moves or changes a mod's own files: they are only taken off Claude's lists. What a mod saved goes
 // in `forget` alone, which runs when the person ticked that. No mod is named in here.
-export type Found = { id: string; name: string; folder: string; isEverywhere: boolean; isHere: boolean }
+export type Found = { id: string; name: string; folder: string; isEverywhere: boolean; isOnEverywhere: boolean; isHere: boolean }
 export type Copy = { scope: string; projectPath?: string; installPath: string; version?: string }
 export type Source = { source: string; repo?: string; url?: string; ref?: string; sha?: string; path?: string }
 type Market = { source: Source; installLocation: string }
@@ -65,6 +65,7 @@ export async function findMods($: EngineInterface, self: string, root: string): 
     const path = pathIn(home!, source)
     return path === undefined ? [] : [[`${name}@${own}`, `${home!.installLocation}/${path}`] as const]
   }))
+  const { enabledPlugins = {} } = await json<{ enabledPlugins?: Record<string, unknown> }>($, `${folder.slice(0, -'/plugins'.length)}/settings.json`).catch(() => ({ enabledPlugins: {} }))
   const found: Found[] = []
   for (const id of new Set([...offered.keys(), ...Object.keys(plugins).sort()])) {
     const name = id.slice(0, id.lastIndexOf('@'))
@@ -75,7 +76,8 @@ export async function findMods($: EngineInterface, self: string, root: string): 
     const copied = home?.source.source === 'directory' && offered.has(id) ? undefined : (here ?? copies[0])?.installPath
     const at = copied ?? offered.get(id) ?? copies[0]?.installPath
     if (name === self || at === undefined || !(await isMod($, at))) continue
-    found.push({ id, name, folder: at, isEverywhere: copies.some(copy => copy.scope !== 'local' && (copy.projectPath === undefined || isIn(copy))), isHere: here !== undefined })
+    const isEverywhere = copies.some(copy => copy.scope !== 'local' && (copy.projectPath === undefined || isIn(copy)))
+    found.push({ id, name, folder: at, isEverywhere, isOnEverywhere: isEverywhere && enabledPlugins[id] !== false, isHere: here !== undefined })
   }
   return found
 }

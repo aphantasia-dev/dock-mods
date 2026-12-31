@@ -6,8 +6,9 @@ import { eventOf, inTurn, none, send, tableOf, take } from './overlay'
 import type { Look } from './overlay'
 import { runSettings } from './settings'
 import type { Flow, Card, Deck, Picture, Run, Step } from '../types'
-import { hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
-import { findProject } from './project'
+import { checkPanel, hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
+import { findChat, findSelf, isAlone, watchChats } from './chat'
+import { findProject, NO_FOLDER, projectName } from './project'
 
 const NO_CARDS: Deck = { key: '', cards: [], version: 0, steps: [], archive: [], archived: 0 }
 const deck = atom({ plugin: 'project-cards', key: 'deck' } as const, NO_CARDS, { shape: 'deck-2' })
@@ -575,17 +576,19 @@ const fitting = (cards: Card[]) => {
   let size = 0
   return cards.slice(0, ARCHIVE_MAX).filter((card, at) => (size += JSON.stringify(card).length) <= ARCHIVE_SIZE || at === 0)
 }
-const editArchive = async ($: EngineInterface, cardsKey: string, edit: (archive: Card[]) => Card[]) => {
+// Any list of cards in the store, by its key there.
+const editList = async ($: EngineInterface, at: string, edit: (cards: Card[]) => Card[]) => {
   for (let tries = 0; tries < 3; tries++) {
-    const { value, version } = await $.store.get(archiveKey(cardsKey), { isVersioned: true })
+    const { value, version } = await $.store.get(at, { isVersioned: true })
     const before = toCards(value)
     const archive = edit(before)
     if (archive.length === before.length && archive.every((card, at) => card === before[at])) return { before, archive, archived: version }
-    const written = await $.store.set(archiveKey(cardsKey), archive, { ifVersion: version })
+    const written = await $.store.set(at, archive, { ifVersion: version })
     if (written.isSet) return { before, archive, archived: written.version }
   }
   throw new Error(RACE)
 }
+const editArchive = ($: EngineInterface, cardsKey: string, edit: (archive: Card[]) => Card[]) => editList($, archiveKey(cardsKey), edit)
 
 // Edits what is stored now, not what is shown, so cards another session added meanwhile stay. `step` is for Undo, and what
 // has none, such as a new card, leaves the steps before it as they are.
@@ -621,7 +624,7 @@ const editCards = async (
 }
 
 // A half-typed card belongs to its session, so two sessions of one project do not write into each other's field.
-// shortcut: a deleted session's half-typed card and its images stay, clear old ones if that ever adds up.
+// It goes with its chat (./chat.ts).
 const entryKey = async ($: EngineInterface) => `card:${await $.session.id()}`
 
 const editKey = async ($: EngineInterface) => `card-edit:${await $.session.id()}`
@@ -786,8 +789,9 @@ const restoreCard = ($: EngineInterface, cardsKey: string, id: number) => {
 const putCard = async ($: EngineInterface, cardsKey: string, text: string, images: Picture[] = [], waits?: string) => {
   // The version grows with every write, so it names one card only.
   let card: Card | undefined
+  const chat = await findChat($)
   const isAdded = await editCards($, cardsKey, (cards, id) => {
-    card = { id, text, ...(images.length > 0 && { images }), ...(waits && { waits }) }
+    card = { id, text, ...(images.length > 0 && { images }), ...(waits && { waits }), ...(chat && { chat }) }
     return { cards: setting.isLast ? [...cards, card] : [card, ...cards] }
   })
   return isAdded ? card : undefined
@@ -1054,9 +1058,10 @@ If you were asked to do work from such a card and it is still held up, call it a
     properties: {
       title: { type: 'string', description: 'What is left to do, in three to six words, such as "Add the slider link"' },
       waiting_for: { type: 'string', description: 'What holds it up, in one to three words, such as "GitHub"' },
+      reason: { type: 'string', description: "Why it cannot be done now, for the person to read in the question: one plain sentence of at most 12 words in their language, without links or file names, such as \"The page is not online yet.\"" },
       task: { type: 'string', description: "What is left to do, as a message to a new Claude that knows nothing of this conversation: what to check first, then what to do, with the names, paths and links it needs. One to three short sentences in the person's language." },
     },
-    required: ['title', 'waiting_for', 'task'],
+    required: ['title', 'waiting_for', 'reason', 'task'],
   },
   isDeferred: false, // or Claude would not think of it
 } as const
@@ -1065,8 +1070,9 @@ const [SAVE, SKIP] = ['Save as card', 'Not now']
 const line = (value: unknown) => String(value ?? '').trim().replace(/\s+/g, ' ')
 
 // Says what Claude is told.
-const offerCard = async ($: EngineInterface, input: { title?: unknown; waiting_for?: unknown; task?: unknown }) => {
+const offerCard = async ($: EngineInterface, input: { title?: unknown; waiting_for?: unknown; reason?: unknown; task?: unknown }) => {
   const [title, waits] = [cut(line(input.title ?? input.task), 60), cut(line(input.waiting_for), 30)]
+  const why = cut(line(input.reason), 120).replace(/[^.!?…]$/, '$&.')
   const text = String(input.task ?? '').trim()
   if (waits === '' || text === '') return 'Nothing was offered: waiting_for and task both need words.'
   if (!setting.offers || (await isOff($))) return 'These cards are turned off here. Tell the person in your reply what is left to do.'
@@ -1077,7 +1083,7 @@ const offerCard = async ($: EngineInterface, input: { title?: unknown; waiting_f
   }
   let answer: string
   try {
-    answer = await $.ui.ask(`"${title}" has to wait for ${waits}. Save it as a card?`, { options: [SAVE, SKIP], header: 'Card' })
+    answer = await $.ui.ask(`"${title}" has to wait for ${waits}. ${why && `${why} `}Save it as a card?`, { options: [SAVE, SKIP], header: 'Card' })
   } catch {
     return 'The person did not answer, and nothing was saved. Do not ask again. Tell them in your reply what is left to do.'
   }
@@ -1095,18 +1101,6 @@ const isIn = (text: string, message: string) => {
   const words = [...wordsOf(text)]
   const theirs = wordsOf(message)
   return words.length === 0 ? message.includes(text) : words.filter(word => theirs.has(word)).length * 2 >= words.length
-}
-
-// The app keeps a file for each open session, with its name and the id its own links go by.
-const findSelf = async ($: EngineInterface): Promise<Pick<Run, 'name' | 'host'>> => {
-  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${(await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))}/.claude`
-  const id = await $.session.id()
-  for (const { name: file } of await $.fs.list(`${config}/sessions`)) {
-    if (!file.endsWith('.json')) continue
-    const one = JSON.parse(await $.fs.read(`${config}/sessions/${file}`).catch(() => '{}'))
-    if (one.sessionId === id) return { ...(one.name && { name: String(one.name) }), ...(one.hostSessionId && { host: String(one.hostSessionId) }) }
-  }
-  return {}
 }
 
 const tellRuns = async ($: EngineInterface) => {
@@ -1184,9 +1178,38 @@ const bringCards = async ($: EngineInterface, from: string, to: string) => {
   return true
 }
 
+// The cards from before cards knew their chat are its own too, where a chat without a folder is the only one there.
+const claimCards = async ($: EngineInterface, cardsKey: string) => {
+  const chat = await findChat($)
+  if (!chat || !NO_FOLDER.test(cardsKey) || !(await isAlone($, cardsKey.slice('cards:'.length)))) return
+  const claim = <T extends Omit<Card, 'images'>>(card: T): T => {
+    if (!card.parts) return card.chat ? card : { ...card, chat }
+    const parts = card.parts.map(claim)
+    return parts.every((part, at) => part === card.parts![at]) ? card : { ...card, parts }
+  }
+  for (const at of [cardsKey, archiveKey(cardsKey)]) await editList($, at, cards => cards.map(claim))
+}
+
 const load = async ($: EngineInterface) => {
+  const before = key
   key = `cards:${await findProject($, (from, to) => bringCards($, from, to))}`
+  if (key !== before) await claimCards($, key).catch(() => undefined)
   await loadCards($, key)
+}
+
+// What was made in a chat that is deleted by now, in every project. A combined card stays as long as one of its cards does.
+const dropDeleted = async ($: EngineInterface, isDeleted: (chat?: string) => boolean) => {
+  const isGone = (card: Omit<Card, 'images'>): boolean => (card.parts ? card.parts.every(isGone) : isDeleted(card.chat))
+  let isAny = false
+  for (const at of await $.store.keys()) {
+    if (!at.startsWith('cards:') && !at.startsWith('archive:')) continue
+    const { before, archive: left } = await editList($, at, cards => (cards.some(isGone) ? cards.filter(card => !isGone(card)) : cards))
+    isAny ||= left.length < before.length
+  }
+  const { steps } = await read($, deck)
+  const ids = cardsIn(steps).filter(isGone).map(card => card.id)
+  if (ids.length > 0) await update($, deck, now => ({ ...now, steps: forgetIn(now.steps, ids, true) }))
+  if (isAny) await sweepImages($)
 }
 
 const endUndo = async ($: EngineInterface) => {
@@ -1201,6 +1224,7 @@ const tick = async ($: EngineInterface) => {
   await (entry === undefined ? loadEntry($) : saveEntry($)).catch(() => undefined)
   await saveEdit($).catch(() => undefined)
   await loadRuns($).catch(() => undefined)
+  await watchChats($, isDeleted => dropDeleted($, isDeleted)).catch(() => undefined)
   await load($).catch(() => undefined)
 }
 
@@ -1272,6 +1296,7 @@ const runCards = async ($: EngineInterface, typed: string): Promise<string> => {
 }
 
 const draw = async ($: EngineInterface, e: any, next: any) => {
+  if ((await isOff($)) === isUp) $.clock.after(0, () => void turnTo($)) // should it not have heard of it
   const view = await look($)
   if (e.component === 'Pane' && view.now?.name !== SELF) {
     leavePane()
@@ -1322,7 +1347,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     return (
       <Box flexDirection="row" alignItems="center" gap={1}>
         <Text bold>Cards</Text>
-        <Text dimColor>· {cardsKey.split('/').pop()}</Text>
+        <Text dimColor>· {projectName(cardsKey)}</Text>
         <Box flexGrow={1} />
         {named(
           'Open',
@@ -1434,7 +1459,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     let left = ARCHIVE_THUMBS
     return (
       <Box flexDirection="column" gap={1} paddingTop={0.8} paddingBottom={2} paddingLeft={GUTTER}>
-        {topRow($, e, view, bodyColumns, { title: 'Archive', project: cardsKey.split('/').pop()!, right: [empty, openArchive] })}
+        {topRow($, e, view, bodyColumns, { title: 'Archive', project: projectName(cardsKey), right: [empty, openArchive] })}
         {isEmptying && archive.length > 0 && (
           <Box flexDirection="row" alignItems="center" gap={1} width={bodyColumns}>
             <Text>{`Delete ${archive.length === 1 ? 'this card' : `all ${archive.length} cards`} forever?`}</Text>
@@ -2016,7 +2041,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
 
   const top = (
     <Box flexDirection="column" gap={TOP_GAP} width={bodyColumns}>
-      {topRow($, e, view, bodyColumns, { project: cardsKey.split('/').pop()!, right: [undo, clear, openEntry, combine, openArchive, adjust] })}
+      {topRow($, e, view, bodyColumns, { project: projectName(cardsKey), right: [undo, clear, openEntry, combine, openArchive, adjust] })}
       {(!!picks || hasEntry) && (
         <Box flexDirection="row" alignItems="center" justifyContent="space-between" gap={1}>
           <Box flexDirection="column" width={entryWidth(bodyColumns)}>
@@ -2124,6 +2149,53 @@ const drawOver = async ($: EngineInterface, look: Look) => {
   if (look.isOpen) await send($, look, { Pane: await draw($, eventOf('Pane', look, { 'cards.tsx': list }), none), AbovePrompt: await draw($, eventOf('AbovePrompt', look), none) })
 }
 
+// The mod does nothing until it is on: its start-up begins when the toolbar turns it on, and off it all ends again, once what was
+// typed is saved. It goes by the toolbar's list each time, whichever change it heard of.
+let isUp = false
+let turning: Promise<unknown> = Promise.resolve()
+let atHand: { dispose: () => Promise<void> }[] = [] // its command, and the tool it gives Claude
+const turnTo = ($: EngineInterface, isStart = false) =>
+  (turning = turning
+    .then(async () => {
+      const isOn = !(await isOff($))
+      if (isOn === isUp) return
+      isUp = isOn
+      if (!isOn) return shutDown($)
+      await startUp($)
+      if (!isStart) await checkPanel($) // at a session's start the app has no place for a pane yet
+    })
+    .catch(error => $.ui.log(String(error), { to: 'debug' })))
+const startUp = async ($: EngineInterface) => {
+  const command = await $.command.register({ name: 'cards', description: 'Open the cards beside the chat, add one, or see the archive', argumentHint: '[add text | archive | undo | delete done | adjust on | settings | close]', immediate: true }).catch(() => undefined) // another mod can have the name
+  const tool = setting.offers ? await $.tool.register(LATER).catch(() => undefined) : undefined
+  atHand = [command, tool].filter(one => one !== undefined)
+  await $.ui.close({ id: OLD_PANE }).catch(() => undefined)
+  const before = await read($, flow)
+  for (const [id, text] of before.used) used.set(id, text)
+  for (const [id, card] of before.sent) sent.set(id, card)
+  for (const id of before.running) running.add(id)
+  font = Number(await $.store.get('font').catch(() => 0)) || 0
+  const wasAdjusting = await $.store.get('isAdjusting').catch(() => undefined)
+  if (typeof wasAdjusting === 'boolean') await update($, isAdjusting, () => wasAdjusting)
+  await enqueue(() => tick($))
+  void sweepImages($).catch(() => undefined)
+  for (const timer of timers) timer.cancel()
+  const timer = $.clock.every(TICK_MS, () =>
+    void enqueue(async () => {
+      await tick($)
+      if (isUp) void turnTo($)
+      else if ((entry === undefined || entry === entryStored) && edit?.text === editStored) timer.cancel()
+    }),
+  )
+  timers = [timer, await startPanel($)]
+}
+const shutDown = async ($: EngineInterface) => {
+  for (const one of atHand.splice(0)) await one.dispose().catch(() => undefined)
+  await enqueue(() => saveEntry($, true).catch(() => undefined))
+  await enqueue(() => saveEdit($, true).catch(() => undefined))
+  await checkPanel($)
+}
+
 export const register: Register = (on, options) => {
   setting.isLast = options.newCards === 'At the bottom'
   setting.folds = options.longCards === 'Two lines' ? { over: 2, shown: 2, images: true } : options.longCards === 'In full' ? undefined : { over: 6, shown: 4, images: false }
@@ -2134,27 +2206,20 @@ export const register: Register = (on, options) => {
     if (await isOff($)) return { text: 'Cards is turned off here. To turn it on, click its icon in the toolbar or type:\n/mods cards' }
     return { text: await runCards($, e.args.trim()) }
   })
+  on('state.set', { plugin: 'mod-dock', key: 'off' } as never, async ($: EngineInterface, e: any, next: any) => {
+    const set = await next(e)
+    $.clock.after(0, () => void turnTo($))
+    return set
+  })
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'cards', description: 'Open the cards beside the chat, add one, or see the archive', argumentHint: '[add text | archive | undo | delete done | adjust on | settings | close]', immediate: true }).catch(() => undefined) // another mod can have the name
-    if (setting.offers) await $.tool.register(LATER).catch(() => undefined)
-    await $.ui.close({ id: OLD_PANE }).catch(() => undefined)
-    const before = await read($, flow)
-    for (const [id, text] of before.used) used.set(id, text)
-    for (const [id, card] of before.sent) sent.set(id, card)
-    for (const id of before.running) running.add(id)
-    font = Number(await $.store.get('font').catch(() => 0)) || 0
-    const wasAdjusting = await $.store.get('isAdjusting').catch(() => undefined)
-    if (typeof wasAdjusting === 'boolean') await update($, isAdjusting, () => wasAdjusting)
-    await enqueue(() => tick($))
-    void sweepImages($).catch(() => undefined)
-    for (const timer of timers) timer.cancel()
-    timers = [$.clock.every(TICK_MS, () => void enqueue(() => tick($))), await startPanel($)]
+    isUp = false
+    await turnTo($, true)
     return started
   })
 
   // Answered here, it needs no permission first: all it does is ask the person.
-  on('tool.call', { tool: 'mcp__project-cards__save_for_later' }, async ($, e) => ({ result: await offerCard($, e as { title?: unknown; waiting_for?: unknown; task?: unknown }) }))
+  on('tool.call', { tool: 'mcp__project-cards__save_for_later' }, async ($, e) => ({ result: await offerCard($, e as { title?: unknown; waiting_for?: unknown; reason?: unknown; task?: unknown }) }))
 
   on('session.end', async ($, e, next) => {
     await enqueue(() => saveEntry($, true).catch(() => undefined))

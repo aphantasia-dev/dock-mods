@@ -1,6 +1,6 @@
 {
   "name": "project-cards",
-  "version": "0.9.1",
+  "version": "0.11.2",
   "description": "Cards beside the chat for the ideas and tasks of each project",
   "license": "MIT",
   "types": "./types/index.d.ts",

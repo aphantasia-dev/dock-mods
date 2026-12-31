@@ -1,6 +1,6 @@
 {
   "name": "mod-dock",
-  "version": "0.16.1",
+  "version": "0.19.0",
   "description": "A line at the top of the panel above the message box with an icon for each mod, to turn it on or off per project, and a settings panel for all of them",
   "license": "MIT",
   "types": "./types/index.d.ts",
@@ -26,7 +26,7 @@
     "newProjects": {
       "type": "string",
       "title": "New projects",
-      "description": "What happens to your mods when you open a project for the first time.",
+      "description": "What happens to your mods when you open a project for the first time. \"Ask me\" also asks in each new chat without a folder.",
       "options": [
         "Ask me",
         "Use my usual mods",

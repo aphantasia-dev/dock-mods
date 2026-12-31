@@ -88,7 +88,7 @@ export async function checkPanel($: EngineInterface, isAsked = false) {
   if (!now) {
     if (mine) await $.ui.close({ id: PANEL })
     holds = isPlaced = isShown = false
-  } else if (mine ? isAsked || (!isShown && raised !== undefined && pick.at > raised) : holder === undefined || holder === SELF) {
+  } else if (mine ? isAsked || (!isShown && raised !== undefined && pick.at > raised) : (holder === undefined || holder === SELF) && !(await isOff($))) {
     // Refused where another one was quicker.
     const opened = await $.ui.open({ id: PANEL, title: 'Mods', columns: 64 }).catch(() => undefined)
     holds = opened !== undefined
@@ -151,7 +151,15 @@ export async function startPanel($: EngineInterface) {
   // What the mod says of itself is new after an update too, while the state is still that of the version before.
   await update($, tab, tab => ({ ...tab, ...OWN, asked }))
   // Not looked at yet: right after a start no pane has a place, and the way in elsewhere would flash up.
-  return $.clock.every(TICK_MS, () => void checkPanel($).catch(() => undefined))
+  const timer = $.clock.every(TICK_MS, () =>
+    void checkPanel($)
+      .then(async () => {
+        // Turned off, and no other mod uses the pane this one holds.
+        if ((await isOff($)) && !(await read($, tab)).holds) timer.cancel()
+      })
+      .catch(() => undefined),
+  )
+  return timer
 }
 
 export const share = (on: Parameters<Register>[0]) => {

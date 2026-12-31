@@ -13,12 +13,17 @@ const isWindow = (b: any) => b.props.overflow === 'hidden' && /^column/.test(b.p
 const FIELD_SPACE = 0.8 // over and under the lines of the new card's field
 const START = { cwd: 'D:\\Game', surface: 'desktop', isInteractive: true } as const
 
+// The variables of the computer.
+let env: Record<string, string> = {}
+
 // Stands for the engine: a store the test can also write to, as another session would.
 const world = (on: any, entries: Record<string, unknown> = {}) => {
   const clock = mock.clock(on)
-  const state = { root: 'D:\\Game', repo: null as null | string, isBroken: false, box: '', toasts: [] as string[] }
+  env = {}
+  const state = { reads: 0, root: 'D:\\Game', repo: null as null | string, isBroken: false, box: '', toasts: [] as string[] }
   const store = new Map(Object.entries(entries).map(([k, value]) => [k, { value, version: 1 }]))
   on('store.get', (_: any, e: any) => {
+    state.reads += 1
     const held = store.get(e.key) ?? { value: undefined, version: 0 }
     return e.isVersioned ? { ...held } : { value: held.value }
   })
@@ -34,7 +39,9 @@ const world = (on: any, entries: Record<string, unknown> = {}) => {
     store.delete(e.key)
     return { value: undefined }
   })
+  on('store.keys', () => ({ value: [...store.keys()] }))
   on('session.id', () => ({ value: 's1' }))
+  on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('session.root', () => ({ value: state.root }))
   on('session.repo', () => ({
     value: state.repo === null ? null : { root: state.repo, remote: null, internal: false, name: null },
@@ -590,7 +597,7 @@ const disk = (on: any, store: Map<string, any>) => {
     return { value: { exitCode: 0, stdout: JSON.stringify(answer), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   const at = (e: any) => e.path.replaceAll('\\', '/')
-  on('env.get', (_: any, e: any) => ({ value: e.name === 'TEMP' ? 'C:\\Temp' : undefined }))
+  env.TEMP = 'C:\\Temp'
   on('fs.copy', (_: any, e: any) => {
     if (!files.has(at({ path: e.from }))) throw new Error('ENOENT')
     files.add(at({ path: e.to }))
@@ -604,7 +611,6 @@ const disk = (on: any, store: Map<string, any>) => {
   on('fs.list', (_: any, e: any) => ({
     value: [...files].filter(file => file.startsWith(`${at(e)}/`)).map(file => ({ name: file.slice(at(e).length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false })),
   }))
-  on('store.keys', () => ({ value: [...store.keys()] }))
   return { files, ran, state, names: () => [...files].map(file => file.split('/').at(-1)).sort() }
 }
 const CARD_LIST = 'cards:d:/game'
@@ -731,7 +737,7 @@ test('the archive is always there, gray while it is empty, and leads back to the
   await ui.unmount()
 })
 
-test('the archive keeps the last 50 cards, fewer when they are huge, and their images only as long', async ($, on) => {
+test('the archive keeps the last 50 cards, and their images only as long', async ($, on) => {
   const all = Array.from({ length: 60 }, (_, id) => ({ id, text: `card ${id}`, done: true, images: [{ file: `${id}.png`, preview: 'AAAA' }] }))
   const { store } = world(on, { images: 'images-1', [CARDS]: all, [ARCHIVE]: [{ id: 99, text: 'old', images: [{ file: 'old.png', preview: 'AAAA' }] }] })
   const { files, names } = disk(on, store)
@@ -748,9 +754,13 @@ test('the archive keeps the last 50 cards, fewer when they are huge, and their i
   await ui.press({ key: 'undo' })
   expect(texts(store)).toHaveLength(60)
   expect(archived(store)).toEqual([])
-  store.set(CARDS, { value: Array.from({ length: 5 }, (_, id) => ({ id: 200 + id, text: 'x'.repeat(150_000), done: true })), version: 500 })
-  store.set(ARCHIVE, { value: [], version: 500 })
+  await ui.unmount()
+})
+
+test('the archive keeps fewer cards when they are huge', async ($, on) => {
+  const { store } = world(on, { [CARDS]: Array.from({ length: 5 }, (_, id) => ({ id: 200 + id, text: 'x'.repeat(150_000), done: true })) })
   await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'clear' })
   expect(archived(store)).toEqual([200, 201])
   await ui.unmount()
@@ -1238,8 +1248,9 @@ test('switched off the pane closes, and is back once the mod is on again', async
   expect(did).toEqual(['close project-cards', 'open mods', 'close mods'])
   expect(store.get('card:s1')?.value).toBe('half a card')
   seat.off = []
+  await (await $.ui.mount(ROW)).unmount() // drawn again
   await clock.advance(1000)
-  expect(did).toEqual(['close project-cards', 'open mods', 'close mods', 'open mods'])
+  expect(did).toEqual(['close project-cards', 'open mods', 'close mods', 'close project-cards', 'open mods'])
   await ui.unmount()
 })
 
@@ -1430,7 +1441,6 @@ test('a card another session works on is on top with its name, a press goes ther
   const run = { cardsKey: CARDS, ids: [2], name: 'Fix the snow', host: 'local_1a-2b', at: 0 }
   const { clock, state, store } = world(on, { [CARDS]: [{ id: 1, text: 'a' }, { id: 2, text: 'b' }], 'run:s2': run })
   const ran: string[][] = []
-  on('store.keys', () => ({ value: [...store.keys()] }))
   on('process.run', (_: any, e: any) => (ran.push([...e.argv]), { value: { exitCode: 1, stdout: '', stderr: '' } }))
   await $.session.start(START)
   await clock.advance(1000)
@@ -1454,8 +1464,7 @@ test('a card another session works on is on top with its name, a press goes ther
 test('a session tells the others which cards run in it, under its name, until the reply ends', async ($, on) => {
   const { clock, store } = world(on, { [CARDS]: [{ id: 1, text: 'Buy milk' }] })
   on('state.get', { plugin: 'project-cards', key: 'flow' }, () => ({ value: { value: { used: [], sent: [], running: [1] }, version: 1 } }))
-  on('store.keys', () => ({ value: [...store.keys()] }))
-  on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/me' : undefined }))
+  env.USERPROFILE = 'C:/me'
   on('fs.list', () => ({ value: ['1.key', '1.json', '2.json'].map(name => ({ name, kind: 'file', size: 1, mtimeMs: 0, isLink: false })) }))
   on('fs.read', (_: any, e: any) => ({ value: e.path.endsWith('2.json') ? '{"sessionId":"s1","name":"Snow","hostSessionId":"local_9"}' : '{"sessionId":"x"}' }))
   replies(on)
@@ -1649,10 +1658,14 @@ test('Claude offers a card for work that has to wait, and only a yes saves it', 
   const ui = await $.ui.mount(BAND)
   const tags = async () => JSON.stringify((await ui.findAll({ type: 'Client' })).flatMap((list: any) => list.props.props.cards.flatMap((card: any) => card.tags)))
   expect(tools).toMatchObject([{ name: 'save_for_later', isDeferred: false }])
-  const offer = async () => String((await $.tool.call({ tool: 'mcp__project-cards__save_for_later', title: 'Slider link', waiting_for: 'GitHub', task: 'Add the slider link' } as any) as any).result)
+  const offer = async (reason?: string) => String((await $.tool.call({ tool: 'mcp__project-cards__save_for_later', title: 'Slider link', waiting_for: 'GitHub', ...(reason !== undefined && { reason }), task: 'Add the slider link' } as any) as any).result)
 
   expect(await offer()).toContain('does not want')
   expect(asked[0].question).toBe('"Slider link" has to wait for GitHub. Save it as a card?')
+  await offer(' The page is not\nonline yet')
+  expect(asked[1].question).toBe('"Slider link" has to wait for GitHub. The page is not online yet. Save it as a card?')
+  await offer('It is down. '.repeat(20))
+  expect(asked[2].question.length).toBeLessThan(180)
   answer = undefined
   expect(await offer()).toContain('did not answer')
   answer = 'Add it to the README too'
@@ -1706,11 +1719,14 @@ test('the cards of a chat without a folder come along when it moves to a project
   on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
   await $.session.start(START)
   const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /Only in this chat/ })).toBeDefined()
   await ui.press({ key: 'start-3' })
   await $.turn.start({ turnId: 't1', text: 'Add the slider link' })
 
   state.root = 'D:\\Game'
   await clock.advance(1000)
+  expect(await ui.find({ type: 'Text', text: /Only in this chat/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /· game/ })).toBeDefined()
   expect(texts(store)).toEqual(['Add the slider link', 'one\n---\ntwo', 'Fix the jump'])
   const now = store.get(CARDS)!.value
   expect(new Set(now.flatMap((card: any) => [card.id, ...(card.parts ?? []).map((part: any) => part.id)])).size).toBe(5)
@@ -1782,4 +1798,98 @@ test('hundreds of long cards can still be folded and moved', async ($, on) => {
   expect((await withKey(ui, 'fold-')).length).toBe(80)
   expect((await ui.find({ type: 'Client', key: 'list' })).props.props.cards.length).toBe(80)
   await ui.unmount()
+})
+
+test('off from the start it does nothing at all, and its start-up begins when it is turned on', async ($, on) => {
+  const { clock, store, state } = world(on, { isOpen: true })
+  const { did, seat } = panes(on, { off: ['project-cards'] })
+  const held = new Set<string>()
+  for (const kind of ['command', 'tool'])
+    on(`${kind}.register` as any, (_: any, e: any) => (held.add(e.name), { value: { [kind]: e.name } }))
+  const say = async (off: string[]) => {
+    seat.off = off
+    await (await $.ui.mount(ROW)).unmount() // the kit cannot speak as the toolbar, but the row is drawn again
+    await clock.advance(0)
+  }
+  await $.session.start(START)
+  await clock.advance(10_000)
+  expect([did, [...held], state.reads]).toEqual([[], [], 0])
+  await say([])
+  expect(did.at(-1)).toBe('open mods') // at once, not a second later
+  expect(held.size > 0).toBe(true)
+  await say(['project-cards'])
+  expect(did.at(-1)).toBe('close mods')
+  await clock.advance(2000)
+  state.reads = 0
+  await clock.advance(10_000)
+  expect(state.reads).toBe(0)
+  await say([])
+  expect(did.at(-1)).toBe('open mods')
+  const ui = await $.ui.mount(BAND)
+  await ui.input({ key: (await field(ui)).key, text: 'half a card', kind: 'change' })
+  await say(['project-cards'])
+  expect(store.get('card:s1')?.value).toBe('half a card')
+  await ui.unmount()
+})
+
+// Stands for the desktop app: this chat is c1, of the others some are deleted. `marks` is what its folder of records has.
+const inApp = (on: any, marks: string[]) => {
+  const at = 'C:/L/Claude-Data/claude_x/claude-code-sessions/account/org'
+  env = { CLAUDE_CODE_HOST_SESSION_ID: 'local_c1', LOCALAPPDATA: 'C:/L', USERPROFILE: 'C:/U' }
+  const files: Record<string, string> = { 'C:/U/.claude/sessions/1.json': JSON.stringify({ sessionId: 's1', name: 'Castle' }) }
+  on('fs.list', (_: any, e: any) => {
+    const path = String(e.path).replace(/\\/g, '/')
+    const all = [...marks.map(name => `${at}/${name}`), ...Object.keys(files)].filter(file => file.startsWith(`${path}/`)).map(file => file.slice(path.length + 1))
+    if (all.length === 0) throw new Error('ENOENT')
+    return { value: [...new Set(all.map(file => file.split('/')[0]!))].map(name => ({ name, kind: all.includes(name) ? 'file' : 'dir', size: 0, mtimeMs: 0 })) }
+  })
+  on('fs.exists', (_: any, e: any) => ({ value: marks.includes(String(e.path).replace(/\\/g, '/').slice(at.length + 1)) }))
+  on('fs.read', (_: any, e: any) => ({ value: files[String(e.path).replace(/\\/g, '/')] ?? '{}' }))
+}
+
+test('a card remembers its chat and goes when that is deleted, in every list, and no other card does', async ($, on) => {
+  const marks = ['local_c1.json', 'local_c2.json', 'local_c5.json', 'deleted_c5']
+  const both = { id: 5, text: 'a\n---\nb', parts: [{ id: 3, text: 'a', chat: 'c2' }, { id: 4, text: 'b', chat: 'c1' }] }
+  const twice = { id: 8, text: 'c\n---\nd', parts: [{ id: 6, text: 'c', chat: 'c2' }, { id: 7, text: 'd', chat: 'c2' }] }
+  const { clock, store, state } = world(on, {
+    [CARDS]: [{ id: 20, text: 'theirs', chat: 'c2' }, { id: 2, text: 'from before' }, both, twice, { id: 9, text: 'it is back', chat: 'c5' }],
+    [`archive:${CARDS}`]: [{ id: 10, text: 'archived', chat: 'c2' }, { id: 11, text: 'mine, archived', chat: 'c1' }],
+    'cards:d:/pay': [{ id: 1, text: 'pay', chat: 'c2' }],
+    'chat:c2': ['s7'], 'card:s7': 'half-typed', 'card:s8': 'of another chat',
+  })
+  inApp(on, marks)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await add(ui, 'mine')
+  expect(store.get(CARDS)!.value[0]).toMatchObject({ text: 'mine', chat: 'c1' })
+  await ui.press({ key: 'delete-k' }) // card 20, so Undo has it, and the archive
+  await clock.advance(11_000)
+  expect(store.get(`archive:${CARDS}`)!.value).toHaveLength(3)
+
+  marks.splice(1, 1, 'deleted_c2')
+  await clock.advance(11_000)
+  expect(texts(store)).toEqual(['mine', 'from before', both.text, 'it is back'])
+  expect(store.get(`archive:${CARDS}`)!.value.map((card: any) => card.id)).toEqual([11])
+  expect(store.get('cards:d:/pay')!.value).toEqual([])
+  expect([store.has('card:s7'), store.has('chat:c2'), store.has('card:s8')]).toEqual([false, false, true])
+  expect((await ui.find({ key: 'undo' }))?.props.onPress).toBeUndefined()
+  await ui.unmount()
+})
+
+test('without a folder the cards from before are the chat\'s own', async ($, on) => {
+  const { state, store } = world(on, { [OLD_CARDS]: [{ id: 1, text: 'a' }, { id: 4, text: 'b', parts: [{ id: 2, text: 'b' }] }], [CARDS]: [{ id: 1, text: 'game' }] })
+  state.root = SCRATCH
+  inApp(on, ['local_c1.json'])
+  await $.session.start(START)
+  expect(store.get(OLD_CARDS)!.value).toEqual([{ id: 1, text: 'a', chat: 'c1' }, { id: 4, text: 'b', parts: [{ id: 2, text: 'b', chat: 'c1' }] }])
+  expect(store.get(CARDS)!.value).toEqual([{ id: 1, text: 'game' }])
+})
+
+test('but not where another chat is in the same folder', async ($, on) => {
+  const old = [{ id: 1, text: 'a' }]
+  const { state, store } = world(on, { [OLD_CARDS]: old, 'home:s2': OLD_CARDS.slice('cards:'.length) })
+  state.root = SCRATCH
+  inApp(on, ['local_c1.json', 'local_c2.json'])
+  await $.session.start(START)
+  expect(store.get(OLD_CARDS)!.value).toEqual(old)
 })

@@ -12,12 +12,17 @@ const BAND = {
 const START = { cwd: 'D:\\Game', surface: 'desktop', isInteractive: true } as const
 const GAME = 'notes:d:/game'
 
+// The variables of the computer.
+let env: Record<string, string> = {}
+
 // Stands for the engine: a store the test can also write to, as another session would.
 const world = (on: any, entries: Record<string, unknown> = {}) => {
   const clock = mock.clock(on)
-  const state = { root: 'D:\\Game', repo: null as null | string, isBroken: false, toasts: [] as string[], onDelete: async () => {} }
+  env = {}
+  const state = { reads: 0, root: 'D:\\Game', repo: null as null | string, isBroken: false, toasts: [] as string[], onDelete: async () => {} }
   const store = new Map(Object.entries(entries).map(([k, value]) => [k, { value, version: 1 }]))
   on('store.get', (_: any, e: any) => {
+    state.reads += 1
     const held = store.get(e.key) ?? { value: undefined, version: 0 }
     return e.isVersioned ? { ...held } : { value: held.value }
   })
@@ -34,7 +39,9 @@ const world = (on: any, entries: Record<string, unknown> = {}) => {
     store.delete(e.key)
     return { value: undefined }
   })
+  on('store.keys', () => ({ value: [...store.keys()] }))
   on('session.id', () => ({ value: 's1' }))
+  on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('session.root', () => ({ value: state.root }))
   on('session.repo', () => ({
     value: state.repo === null ? null : { root: state.repo, remote: null, internal: false, name: null },
@@ -301,8 +308,9 @@ test('switched off the pane closes, and is back once the mod is on again', async
   expect(did).toEqual(['close cards', 'close project-notes', 'open mods', 'close mods'])
   expect((store.get(GAME)?.value as string)).toBe('half a note')
   seat.off = []
+  await (await $.ui.mount(ROW)).unmount() // drawn again
   await clock.advance(1000)
-  expect(did).toEqual(['close cards', 'close project-notes', 'open mods', 'close mods', 'open mods'])
+  expect(did).toEqual(['close cards', 'close project-notes', 'open mods', 'close mods', 'close cards', 'close project-notes', 'open mods'])
   await ui.unmount()
 })
 
@@ -429,4 +437,135 @@ test('they also come along when the mod was unloaded while the chat moved', asyn
   await $.session.start(START)
   expect(store.get(GAME)?.value).toBe('buy milk')
   expect(store.has('home:s1')).toBe(false)
+})
+
+test('off from the start it does nothing at all, and its start-up begins when it is turned on', async ($, on) => {
+  const { clock, store, state } = world(on, { isOpen: true })
+  const { did, seat } = panes(on, { off: ['project-notes'] })
+  const held = new Set<string>()
+  for (const kind of ['command', 'tool'])
+    on(`${kind}.register` as any, (_: any, e: any) => (held.add(e.name), { value: { [kind]: e.name } }))
+  const say = async (off: string[]) => {
+    seat.off = off
+    await (await $.ui.mount(ROW)).unmount() // the kit cannot speak as the toolbar, but the row is drawn again
+    await clock.advance(0)
+  }
+  await $.session.start(START)
+  await clock.advance(10_000)
+  expect([did, [...held], state.reads]).toEqual([[], [], 0])
+  await say([])
+  expect(did.at(-1)).toBe('open mods') // at once, not a second later
+  expect(held.size > 0).toBe(true)
+  await say(['project-notes'])
+  expect(did.at(-1)).toBe('close mods')
+  await clock.advance(2000)
+  state.reads = 0
+  await clock.advance(10_000)
+  expect(state.reads).toBe(0)
+  await say([])
+  expect(did.at(-1)).toBe('open mods')
+  const ui = await $.ui.mount(BAND)
+  await ui.input({ key: (await field(ui)).key, text: 'half a note', kind: 'change' })
+  state.isBroken = true
+  await say(['project-notes'])
+  await clock.advance(3000)
+  state.isBroken = false
+  await clock.advance(3000)
+  expect(store.get(GAME)?.value).toBe('half a note') // what is typed is saved, also when that worked only later
+  await ui.unmount()
+})
+
+// Stands for the desktop app: this chat is c1, of the others some are deleted. `marks` is what its folder of records has.
+const inApp = (on: any, marks: string[]) => {
+  const at = 'C:/L/Claude-Data/claude_x/claude-code-sessions/account/org'
+  env = { CLAUDE_CODE_HOST_SESSION_ID: 'local_c1', LOCALAPPDATA: 'C:/L', USERPROFILE: 'C:/U' }
+  const files: Record<string, string> = { 'C:/U/.claude/sessions/1.json': JSON.stringify({ sessionId: 's1', name: 'Castle' }) }
+  on('fs.list', (_: any, e: any) => {
+    const path = String(e.path).replace(/\\/g, '/')
+    const all = [...marks.map(name => `${at}/${name}`), ...Object.keys(files)].filter(file => file.startsWith(`${path}/`)).map(file => file.slice(path.length + 1))
+    if (all.length === 0) throw new Error('ENOENT')
+    return { value: [...new Set(all.map(file => file.split('/')[0]!))].map(name => ({ name, kind: all.includes(name) ? 'file' : 'dir', size: 0, mtimeMs: 0 })) }
+  })
+  on('fs.exists', (_: any, e: any) => ({ value: marks.includes(String(e.path).replace(/\\/g, '/').slice(at.length + 1)) }))
+  on('fs.read', (_: any, e: any) => ({ value: files[String(e.path).replace(/\\/g, '/')] ?? '{}' }))
+}
+
+test('each chat has its own note, and the others are shown below it to read', async ($, on) => {
+  const long = Array.from({ length: 9 }, (_, at) => `line ${at + 1}`).join('\n')
+  const { clock, store, state } = world(on, { [`${GAME}|c2`]: { text: 'Bug list', name: 'Fix the bugs' }, [`${GAME}|c3`]: { text: long }, [`${GAME}|c4`]: { text: ' ' }, [`${GAME}2|c5`]: { text: 'Another project' } })
+  inApp(on, ['local_c1.json', 'local_c2.json', 'local_c3.json'])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  const shown = async () => (await ui.findAll({ type: 'Text' })).map((text: any) => text.text)
+  expect((await field(ui)).props.value).toBe('')
+  expect(await shown()).toEqual(expect.arrayContaining(['Fix the bugs', 'Bug list', 'Another chat']))
+  expect((await shown()).join()).not.toContain('Another project')
+  expect((await shown()).join()).not.toContain('line 7')
+  await ui.press({ key: `fold-${GAME}|c3` })
+  expect((await shown()).join()).toContain('line 9')
+
+  await ui.input({ key: (await field(ui)).key, text: 'Castle ideas', kind: 'submit' })
+  await clock.advance(12_000)
+  expect(store.get(`${GAME}|c1`)!.value).toEqual({ text: 'Castle ideas', name: 'Castle' })
+  expect(store.get(`${GAME}|c2`)!.value).toEqual({ text: 'Bug list', name: 'Fix the bugs' })
+  expect(store.has(GAME)).toBe(false)
+  await ui.unmount()
+})
+
+test('a deleted chat takes its note along, a closed one, one that is not known and older notes stay', async ($, on) => {
+  const marks = ['local_c1.json', 'local_c2.json', 'local_c5.json', 'deleted_c5']
+  const { clock, store, state } = world(on, { [GAME]: 'From before', [`${GAME}|c1`]: { text: 'mine' }, [`${GAME}|c2`]: { text: 'two' }, [`${GAME}|c5`]: { text: 'it is back' }, [`${GAME}|c6`]: { text: 'unknown' }, 'notes:d:/pay|c2': { text: 'pay' }, 'chat:c2': ['s7'], 'home:s7': 'x', 'home:s8': 'y' })
+  inApp(on, marks)
+  await $.session.start(START)
+  await clock.advance(11_000)
+  expect(store.size).toBe(10) // and which session is in this chat
+  marks.splice(1, 1, 'deleted_c2')
+  await clock.advance(11_000)
+  expect([...store.keys()].sort()).toEqual(['chat:c1', 'home:s8', GAME, `${GAME}|c1`, `${GAME}|c5`, `${GAME}|c6`].sort())
+  // Nothing goes when this chat's own record is not there.
+  marks.splice(0, marks.length, 'deleted_c1', 'deleted_c5', 'deleted_c6')
+  await clock.advance(11_000)
+  expect(store.size).toBe(6)
+})
+
+test('older notes stay to be read, and a press moves them into the note of the chat', async ($, on) => {
+  const { store, state } = world(on, { [GAME]: 'From before', [`${GAME}|c1`]: { text: 'mine' } })
+  inApp(on, ['local_c1.json'])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await ui.input({ key: (await field(ui)).key, text: 'mine, and more', kind: 'change' })
+  await ui.press({ key: `take-${GAME}` })
+  expect(store.get(`${GAME}|c1`)!.value.text).toBe('mine, and more\n\nFrom before')
+  expect(store.has(GAME)).toBe(false)
+  expect((await field(ui)).props.value).toBe('mine, and more\n\nFrom before')
+  expect(await ui.find({ key: `take-${GAME}` })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('without a folder the notes are the chat\'s own at once, and they move to the project with it', async ($, on) => {
+  const old = 'notes:c:/data/scratch-workspaces/a'
+  const { clock, state, store } = world(on, { [old]: 'From before', [`${GAME}|c2`]: { text: 'theirs' } })
+  state.root = 'C:\\data\\scratch-workspaces\\a'
+  inApp(on, ['local_c1.json', 'local_c2.json'])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /Only in this chat/ })).toBeDefined()
+  expect(store.has(old)).toBe(false)
+  expect(store.get(`${old}|c1`)!.value.text).toBe('From before')
+  state.root = 'D:\\Game'
+  await clock.advance(3000)
+  expect(await ui.find({ type: 'Text', text: /· game/ })).toBeDefined()
+  expect(store.get(`${GAME}|c1`)!.value.text).toBe('From before')
+  expect(store.get(`${GAME}|c2`)!.value).toEqual({ text: 'theirs' })
+  await ui.unmount()
+})
+
+test('but not where another chat is in the same folder', async ($, on) => {
+  const old = 'notes:c:/data/scratch-workspaces/a'
+  const { state, store } = world(on, { [old]: 'From before', 'home:s2': old.slice('notes:'.length) })
+  state.root = 'C:\\data\\scratch-workspaces\\a'
+  inApp(on, ['local_c1.json', 'local_c2.json'])
+  await $.session.start(START)
+  expect(store.get(old)!.value).toBe('From before')
+  expect(store.has(`${old}|c1`)).toBe(false)
 })

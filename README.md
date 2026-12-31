@@ -18,7 +18,7 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 | :---: | :--- | :--- |
 | <img src="docs/icons/toolbar.svg" width="36" alt=""> | **[Toolbar](mod-dock)**<br>recommended | A slim row above the message box with an icon for each mod. Click an icon to turn that mod on or off. |
 | <img src="docs/icons/cards.svg" width="36" alt=""> | **[Cards](project-cards)** | Your ideas and tasks as cards beside the chat. One click starts a card right away, or puts it into the message box first. When something has to wait, such as a website that is down, Claude offers to save it as a card. |
-| <img src="docs/icons/notes.svg" width="36" alt=""> | **[Notes](project-notes)** | A simple notepad beside the chat, with its own text for each project. |
+| <img src="docs/icons/notes.svg" width="36" alt=""> | **[Notes](project-notes)** | A simple notepad beside the chat, with its own text for each chat. Below it you can read the notes of the other chats in the project. |
 | <img src="docs/icons/notifications.svg" width="36" alt=""> | **[Notifications](notifications)** | A small popup with a sound when Claude has finished or waits for you, while you are in another program. |
 | <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
 

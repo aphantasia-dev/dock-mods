@@ -16,9 +16,10 @@ declare module 'claude-code' {
     // `page` is the mod whose settings the settings panel shows, or null for the list of all.
     // `tested` is the mod whose test button was pressed or whose setting was changed last, and its settings as the page has them.
     // A mod with a `test` in its dock.json hears of it with a hook on `state.set`.
+    // `waiting` is what this mod tells Claude once the mods picked in a new project are there, so that it goes on.
     // `wantsKeys` is the mod whose field for keys listens now, or null. That mod can say what is held in its own state, as often as it changes:
     // `heldKeys: { id, held: 'Ctrl+Shift', isShort, isDone }`. `isDone` comes once all are let go, with none in `held` when it was given up.
     // `isShort` says that they were let go without a key beside Ctrl, Shift and Alt. A mod that says nothing gets the first complete keys pressed.
-    'mod-dock': { wantsKeys: { id: string; name: string } | null; tab: Tab; off: string[]; height: number; page: string | null; seen: string[]; tested: { name: string; values: Record<string, string | number | boolean> } }
+    'mod-dock': { waiting: string | null; wantsKeys: { id: string; name: string } | null; tab: Tab; off: string[]; height: number; page: string | null; seen: string[]; tested: { name: string; values: Record<string, string | number | boolean> } }
   }
 }

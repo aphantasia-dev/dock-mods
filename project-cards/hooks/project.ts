@@ -22,6 +22,9 @@ export const normalize = (path: string) => {
   return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed
 }
 
+// What the person sees. The app's own folder has a technical name, and only its chat uses it.
+export const projectName = (path: string) => (NO_FOLDER.test(path) ? 'Only in this chat' : path.split('/').pop()!)
+
 let root = ''
 let project = ''
 

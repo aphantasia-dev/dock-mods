@@ -349,6 +349,8 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
   }
   reload()
   on('process.run', (_: any, { argv, init }: any) => {
+    if (argv[0] === 'where.exe') return { value: { exitCode: 1, stdout: '', stderr: '' } } // no Git, so PowerShell
+    if (argv.includes('-EncodedCommand')) return { value: { exitCode: 0, stdout: `ran ${atob(argv.at(-1)).replaceAll('\0', '')} in ${init.env.CLAUDE_PLUGIN_ROOT}`, stderr: '' } }
     if (argv.includes('-NoProfile') || argv[0] === 'sh') return { value: { exitCode: 0, stdout: 'C:\\app\\claude.exe\r\n', stderr: '' } }
     expect(argv[0]).toBe('C:\\app\\claude.exe')
     const [, , verb, id] = argv
@@ -366,6 +368,8 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
     const settings = read(settingsAt)
     const kept = settings.enabledPlugins ?? {}
     const scope = argv[argv.indexOf('--scope') + 1]
+    // As Claude does: what is so already is refused.
+    if ((verb === 'enable' || verb === 'disable') && ((scope === 'user' ? undefined : kept[id]) ?? read(SETTINGS).enabledPlugins?.[id] ?? false) === (verb === 'enable')) return { value: { exitCode: 1, stdout: '', stderr: 'already so' } }
     if (scope === 'user') {
       if (verb === 'disable' || verb === 'enable') {
         const all = read(SETTINGS)
@@ -412,7 +416,14 @@ const shop = (on: any, installed: Record<string, { scope: string; projectPath?: 
   let resting: string[] = []
   on('state.set', { plugin: 'mod-dock', key: 'off' }, (_: any, e: any, next: any) => ((resting = e.value), next(e)))
   const rests = () => resting
-  return { ...all, rests, ran, reload, touched, flags, toasts, local, online }
+  const add = (...ids: string[]) => {
+    for (const id of ids) list[id] = [{ scope: 'user', installPath: `C:/copies/${id}` }]
+    const all = read(SETTINGS)
+    put(SETTINGS, { ...all, enabledPlugins: { ...all.enabledPlugins, ...Object.fromEntries(ids.map(id => [id, true])) } })
+    save()
+    reload()
+  }
+  return { ...all, rests, ran, reload, touched, flags, toasts, local, online, add }
 }
 
 for (const source of ['directory', 'github'])
@@ -467,10 +478,11 @@ test('a mod that can rest stays loaded and is back at once, also when it is ther
   expect(rests()).toEqual([])
   await clock.advance(2000)
   expect(await mods(ui)).toEqual(['T Timer: on', 'C Clock: on, in all projects'])
-  expect(ran).toEqual(['disable timer@shop --scope local', 'disable clock@shop --scope user', 'enable timer@shop --scope local', 'enable clock@shop --scope user'])
+  expect(ran).toEqual(['install timer@shop --scope user', 'disable clock@shop --scope user', 'enable clock@shop --scope user'])
 
   await ui.press({ key: 'mod-timer' })
-  reload() // unloaded after all, as in a session started later
+  put('D:/Game/.claude/settings.local.json', { enabledPlugins: { 'timer@shop': false } })
+  reload() // not loaded here, as where an earlier toolbar turned it off
   await clock.advance(2000)
   expect(rests()).toEqual([])
   expect((await mods(ui))[0]).toBe('T Timer: off')
@@ -503,22 +515,22 @@ test('a mod that has slept for five minutes is unloaded, and it counts from the 
   const { clock, ran, rests, reload, disk } = sleepers(on)
   await $.session.start(START)
   const ui = await $.ui.mount(BAND)
-  await ui.press({ key: 'mod-timer' })
+  await ui.press({ key: 'mod-lazy' })
   await clock.advance(100_000)
-  await ui.press({ key: 'mod-timer' })
+  await ui.press({ key: 'mod-lazy' })
   await clock.advance(2000)
-  await ui.press({ key: 'mod-timer' })
+  await ui.press({ key: 'mod-lazy' })
   await clock.advance(290_000)
-  expect(ran).toEqual(['disable timer@shop --scope local', 'enable timer@shop --scope local', 'disable timer@shop --scope local'])
+  expect(ran).toEqual(['install timer@shop --scope user', 'disable lazy@market --scope local', 'enable lazy@market --scope local', 'disable lazy@market --scope local'])
   await clock.advance(14_000)
-  expect(ran.slice(3)).toEqual(['uninstall timer@shop --scope local --keep-data'])
+  expect(ran.slice(4)).toEqual(['install lazy@market --scope local', 'disable lazy@market --scope local'])
   expect(optionsIn(disk)).toEqual(OPTIONS) // Claude deletes them with the mod
-  expect(rests()).toEqual(['timer']) // until the app has done it
+  expect(rests()).toEqual(['lazy']) // until the app has done it
   reload()
   await clock.advance(4000)
-  expect(ran.length).toBe(4)
+  expect(ran.length).toBe(6)
   expect(rests()).toEqual([])
-  expect((await mods(ui))[0]).toBe('T Timer: off')
+  expect((await mods(ui))[1]).toBe('L Lazy: off')
   await ui.unmount()
 })
 
@@ -531,7 +543,8 @@ test('one that is there for all projects is unloaded too, stays installed, and c
   await ui.press({ key: 'mod-clock' })
   await ui.press({ key: 'mod-lazy' })
   await clock.advance(304_000)
-  expect(ran.slice(2)).toEqual(['uninstall clock@shop --scope user --keep-data', 'install clock@shop --scope user', 'disable clock@shop --scope user', 'install lazy@market --scope local', 'disable lazy@market --scope local'])
+  expect(ran.slice(0, 3)).toEqual(['install timer@shop --scope user', 'disable clock@shop --scope user', 'disable lazy@market --scope local'])
+  expect(ran.slice(3)).toEqual(['uninstall clock@shop --scope user --keep-data', 'install clock@shop --scope user', 'disable clock@shop --scope user', 'install lazy@market --scope local', 'disable lazy@market --scope local'])
   await ui.press({ key: 'mod-clock' })
   await clock.advance(2000)
   expect(ran.at(-1)).toBe('enable clock@shop --scope user')
@@ -717,7 +730,7 @@ for (const [newProjects, root, own, ran] of [
   ['Use my usual mods', 'D:\\Game', {}, ['install timer@shop']],
   ['Start with none', 'D:\\Game', {}, ['install lazy@market', 'disable lazy@market']],
   ['Start with none', 'D:\\Game', { 'lazy@market': true }, []], // what the project says itself counts
-  ['Ask me', 'C:\\App\\scratch-workspaces\\a\\one', {}, ['install timer@shop']],
+  ['Use my usual mods', 'C:\\App\\scratch-workspaces\\a\\one', {}, ['install timer@shop']],
   ['Start with none', 'C:\\App\\scratch-workspaces\\a\\one', {}, ['install timer@shop']],
 ] as const)
   test(`"${newProjects}" in ${root}${Object.keys(own)} asks nothing`, { options: { newProjects } }, async ($, on) => {
@@ -734,6 +747,135 @@ for (const [newProjects, root, own, ran] of [
     expect((await picks(ui)).length).toBe(3)
     await ui.unmount()
   })
+
+test('a new chat without a folder is asked too, with the usual mods picked', async ($, on) => {
+  const all = shop(on, { 'lazy@market': [{ scope: 'user' }] })
+  all.store.set('usual', ['timer'])
+  all.state.root = 'C:\\App\\scratch-workspaces\\a\\one'
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(4000)
+  expect(all.ran).toEqual([])
+  expect(await ui.find({ type: 'Text', text: 'New chat without a folder' })).toBeTruthy()
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: on', 'Lazy: off', 'None', 'Use these'])
+  await ui.unmount()
+})
+
+test('what a mod tells Claude at the start of a chat still reaches it when the mod comes later, and is taken back when it goes', async ($, on) => {
+  const all = shop(on, { 'timer@shop': [{ scope: 'user' }], 'clock@shop': [{ scope: 'user' }] })
+  all.store.set('mods:d:/game', { mods: { 'timer@shop': true, 'clock@shop': true }, version: 1, folders: { 'd:/game': 1 } })
+  const command = (matcher: string, command: string) => ({ matcher, hooks: [{ type: 'command', command }] })
+  all.put('C:/copies/timer@shop/.claude-plugin/plugin.json', { hooks: ['./hooks/own.json'] })
+  all.put('C:/copies/timer@shop/hooks/own.json', { hooks: { SessionStart: [command('startup|resume', 'say ${CLAUDE_PLUGIN_ROOT}/a'), command('compact', 'never')] } })
+  const told: string[] = []
+  on('session.append', (_: any, e: any, next: any) => (told.push(e.message.content[0].text), next(e)))
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  const flip = async (name: string) => {
+    await ui.press({ key: `mod-${name}` })
+    all.reload()
+    await all.clock.advance(4000)
+  }
+  await flip('clock') // has nothing to say
+  await flip('timer')
+  await flip('timer')
+  expect(told).toEqual([
+    'The person turned off Timer in this chat. What it told you at the start or since then no longer counts.',
+    'The person turned on Timer in this chat. What it says at the start of a chat:\n\nran say C:/copies/timer@shop/a in C:/copies/timer@shop',
+  ])
+  await ui.unmount()
+})
+
+// The first message in a new project: `said` is what stands in the chat, `asked` how often Claude was, `more` what the mod sent then.
+const held = (on: any) => {
+  const all = shop(on, { 'lazy@market': [{ scope: 'user' }] })
+  const now = { said: '', asked: 0, more: [] as string[], box: [] as string[], isRefused: false }
+  on('process.spawn', async function* () {
+    for (;;) {
+      await all.clock.sleep(1000)
+      yield { stream: 'stdout', text: '.' }
+    }
+  })
+  on('prompt.fill', (_: any, e: any) => (now.box.push(e.text), { isFilled: true }))
+  on('prompt.submit', (_: any, e: any) => {
+    if (e.origin.kind !== 'plugin') return { text: e.text }
+    if (now.isRefused) return { drop: 'no' }
+    now.more.push(e.text)
+    return { text: e.text }
+  })
+  on('turn.step', async function* (_: any, e: any) {
+    now.asked++
+    yield { kind: 'text', index: 0, text: 'Hello' }
+    return { turnId: e.turnId, index: e.index, answer: 'Hello', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  const ask = async ($: any, more = {}) => {
+    await $.prompt.submit({ text: 'Hi', wait: false, origin: { kind: 'composer' }, ...more })
+    for await (const piece of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1 })) if (piece.kind === 'text') now.said += `[${piece.index}]${piece.text}`
+  }
+  return { ...all, now, ask }
+}
+
+test('Claude waits for the choice in a new project and says so in the chat, and goes on at once when no mod has to load', async ($, on) => {
+  const all = held(on)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  const sent = all.ask($)
+  await all.clock.advance(60_000)
+  expect(all.now.said).toContain('Waiting for your mod selection')
+  expect(all.now.asked).toBe(0)
+  expect(await ui.find({ type: 'Text', text: /Claude starts once you have chosen/ })).toBeTruthy()
+  all.store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } }) // answered in another window
+  await all.clock.advance(5000)
+  await sent
+  expect(all.now.said).toContain('[1]Hello')
+  expect(all.now.more).toEqual([])
+  await all.ask($)
+  expect(all.now.asked).toBe(2)
+  await ui.unmount()
+})
+
+for (const isRefused of [false, true])
+  test(`mods that have to load do so before Claude is asked, and ${isRefused ? 'the message box has the words, should they not go out' : 'then it goes on'}`, async ($, on) => {
+    const all = held(on)
+    all.now.isRefused = isRefused
+    await $.session.start(START)
+    const ui = await $.ui.mount(BAND)
+    const sent = all.ask($)
+    await all.clock.advance(3000)
+    await ui.press({ key: 'pick-timer' })
+    const pressed = ui.press({ key: 'use' })
+    await all.clock.advance(5000)
+    await sent
+    expect(all.now.said).toContain('Turning on: **Timer')
+    expect(all.now.asked).toBe(0)
+    expect(all.now.more).toEqual([])
+    all.reload()
+    await all.clock.advance(5000)
+    await pressed
+    const [words] = isRefused ? all.now.box : all.now.more
+    expect(words).toContain('Turned on: Timer')
+    expect(words).toContain('Please answer my message above.')
+    await ui.unmount()
+  })
+
+test('Claude does not wait for a message of another chat', async ($, on) => {
+  const all = held(on)
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(0)
+  await all.ask($, { origin: { kind: 'peer' } })
+  expect(all.now.said).toBe('[0]Hello')
+  await ui.unmount()
+})
+
+test('a chat that shows no question goes on after some seconds', async ($, on) => {
+  const all = held(on)
+  await $.session.start(START)
+  const sent = all.ask($)
+  await all.clock.advance(7000)
+  await sent
+  expect(all.now.said).toBe('[0]Hello')
+})
 
 test('the settings say which mods are the usual ones', async ($, on) => {
   const { store } = shop(on, { 'lazy@market': [{ scope: 'user' }] })
@@ -1215,4 +1357,128 @@ test('a new name or picture shows up although the mod stays in the same folder',
   expect(names.some((one: string) => one.includes('New'))).toBe(true)
   expect(names.some((one: string) => one.includes('Old'))).toBe(false)
   await ui.unmount()
+})
+
+// A mod that rests and was used in one project, and a new one after it.
+const used = async ($: any, on: any) => {
+  const all = shop(on, { 'timer@shop': [{ scope: 'local', projectPath: 'D:\\Game' }] })
+  all.store.set('mods:d:/game', { mods: { 'timer@shop': true }, version: 1, folders: { 'd:/game': 1 } })
+  all.put('C:/shop/timer/dock.json', { rests: true })
+  all.put('D:/Game/.claude/settings.local.json', { enabledPlugins: { 'timer@shop': true } })
+  all.reload()
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(4000)
+  expect(all.ran).toEqual(['install timer@shop --scope user']) // once
+  await enter(all, 'D:\\Pay')
+  all.ran.length = 0
+  return { ...all, ui }
+}
+test('a mod that can rest and was used once is asleep in a new project, and there at once when it is picked', async ($, on) => {
+  const { clock, ui, ran, rests, state } = await used($, on)
+  expect(rests()).toEqual(['timer'])
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: off', 'None', 'Use these'])
+  await clock.advance(400_000)
+  expect(ran).toEqual([]) // it is not unloaded while the question is there
+  const loaded = state.plugins
+  await ui.press({ key: 'pick-timer' })
+  await ui.press({ key: 'use' })
+  expect(rests()).toEqual([])
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on'])
+  await clock.advance(20_000)
+  expect(state.plugins).toBe(loaded) // the app had nothing to do
+  expect(ran).toEqual([]) // nor had Claude: what was chosen says it
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on'])
+  await ui.press({ key: 'mod-timer' })
+  await ui.press({ key: 'mod-timer' })
+  await ui.press({ key: 'mod-timer' })
+  await clock.advance(4000)
+  expect(rests()).toEqual(['timer'])
+  expect((await mods(ui))[1]).toBe('T Timer: off')
+  await ui.press({ key: 'mod-timer' })
+  await clock.advance(4000)
+  expect((await mods(ui))[1]).toBe('T Timer: on')
+  expect(ran).toEqual([])
+  await ui.unmount()
+})
+test('with none picked it stays at rest, and is there at once whenever it is turned on', async ($, on) => {
+  const { clock, ui, ran, rests } = await used($, on)
+  await ui.press({ key: 'none' })
+  await clock.advance(20_000)
+  expect(rests()).toEqual(['timer'])
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: off'])
+  await clock.advance(900_000)
+  expect(ran).toEqual([])
+  await ui.press({ key: 'mod-timer' })
+  expect(rests()).toEqual([])
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on'])
+  await ui.unmount()
+})
+test('uninstalled and installed again, it is not on in all projects', async ($, on) => {
+  const { clock, ui, ran, store } = await used($, on)
+  await ui.press({ key: 'none' })
+  await run($, 'settings')
+  const page = await $.ui.mount({ ...BAND, component: 'Pane', requestId: 'mods', props: { title: 'Settings', isFocused: false, bodyColumns: 64, scroll: { offset: 0, bodyRows: 60 }, view: {} } } as any)
+  await page.press({ key: 'open-timer' })
+  await page.press({ key: 'uninstall' })
+  await page.press({ key: 'leave' })
+  expect(store.get('preloaded')).toEqual([])
+  ran.length = 0
+  await page.press({ key: 'back-timer' })
+  await clock.advance(4000)
+  expect(ran.filter(one => one.includes('--scope user'))).toEqual([])
+  await page.unmount()
+  await ui.unmount()
+})
+
+test('a mod from elsewhere that is new starts off in all projects, those from before and from the same place as the dock stay', async ($, on) => {
+  const all = shop(on, { 'pony@market': [{ scope: 'user' }] })
+  all.store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } }) // no new project
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(4000)
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: off', 'P Pony: on'])
+  all.add('planner@market', 'power-tools@other', 'some-skills@market', 'timer@shop')
+  await all.clock.advance(4000)
+  all.reload()
+  await all.clock.advance(2000)
+  expect(await mods(ui)).toEqual(['C Clock: off', 'T Timer: on', 'Pl Planner: off', 'P Pony: on', 'Pt Power tools: off'])
+  expect(all.ran.filter(one => one.startsWith('disable'))).toEqual(['disable planner@market --scope user', 'disable power-tools@other --scope user'])
+  expect(all.toasts).toEqual(['Planner is new and starts off. Turn it on with its icon.', 'Power tools is new and starts off. Turn it on with its icon.'])
+  await ui.press({ key: 'mod-planner' }) // the person's word counts from then on
+  await all.clock.advance(2000)
+  all.reload()
+  await all.clock.advance(4000)
+  expect((await mods(ui))[2]).toBe('Pl Planner: on')
+  await enter(all, 'D:\\Pay') // where it is not picked either
+  expect(await picks(ui)).toEqual(['Clock: off', 'Timer: on', 'Planner: off', 'Pony: on', 'Power tools: off', 'None', 'Use these'])
+  await ui.unmount()
+})
+test('two letters are smaller, and still differ when they clash too', async ($, on) => {
+  const all = shop(on, Object.fromEntries(['pan', 'pal', 'pa', 'pp'].map(name => [`${name}@market`, [{ scope: 'user' }]])))
+  all.store.set('mods:d:/game', { mods: {}, version: 1, folders: { 'd:/game': 1 } })
+  all.store.set('met', ['pp@market', 'pan@market', 'pal@market', 'pa@market'])
+  await $.session.start(START)
+  const ui = await $.ui.mount(BAND)
+  await all.clock.advance(2000)
+  expect((await mods(ui)).slice(2)).toEqual(['P2 Pa: on', 'Pl Pal: on', 'Pa Pan: on', 'P Pp: on'])
+  const pictures = (await ui.findAll({ type: 'Svg' })).map((one: any) => one.props.source as string)
+  expect(pictures.filter(one => one.includes('font-size:9.5px')).length).toBe(3)
+  await ui.unmount()
+})
+test('a mod from elsewhere has only its version and the way out in the settings', async ($, on) => {
+  const all = shop(on, { 'pony@market': [{ scope: 'user' }], 'timer@shop': [{ scope: 'user' }] })
+  for (const folder of ['C:/copies/pony@market', 'C:/shop/timer']) {
+    all.put(`${folder}/.claude-plugin/plugin.json`, { name: 'x', userConfig: { level: { type: 'string', title: 'Level', options: ['low', 'high'] } } })
+    all.put(`${folder}/dock.json`, { test: 'Shows something.' })
+  }
+  const list = await open($, 'timer')
+  expect(await list.find({ type: 'Text', text: /^Level$/ })).toBeTruthy()
+  await list.press({ key: 'back' })
+  expect(await list.find({ type: 'Text', text: /^Made by someone else$/ })).toBeTruthy()
+  await list.press({ key: 'open-pony' })
+  expect(await list.find({ type: 'Text', text: /^Level$/ })).toBeFalsy()
+  expect(await list.find({ type: 'Text', text: /made by someone else/ })).toBeTruthy()
+  expect((await buttons(list)).map((one: any) => one.key)).toEqual(['back', 'check', 'uninstall'])
+  await list.unmount()
 })
