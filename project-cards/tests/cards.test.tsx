@@ -1844,7 +1844,7 @@ const inApp = (on: any, marks: string[]) => {
     return { value: [...new Set(all.map(file => file.split('/')[0]!))].map(name => ({ name, kind: all.includes(name) ? 'file' : 'dir', size: 0, mtimeMs: 0 })) }
   })
   on('fs.exists', (_: any, e: any) => ({ value: marks.includes(String(e.path).replace(/\\/g, '/').slice(at.length + 1)) }))
-  on('fs.read', (_: any, e: any) => ({ value: files[String(e.path).replace(/\\/g, '/')] ?? '{}' }))
+  on('fs.read', (_: any, e: any) => ({ value: /[\\/]local_c[23]\.json$/.test(e.path) ? JSON.stringify({ title: e.path.endsWith('c2.json') ? 'Snow' : 'A name as long as chats have them' }) : files[String(e.path).replace(/\\/g, '/')] ?? '{}' }))
 }
 
 test('a card remembers its chat and goes when that is deleted, in every list, and no other card does', async ($, on) => {
@@ -1893,3 +1893,49 @@ test('but not where another chat is in the same folder', async ($, on) => {
   await $.session.start(START)
   expect(store.get(OLD_CARDS)!.value).toEqual(old)
 })
+
+test('the cards of other chats are below the own ones, with the name of their chat, and a press goes there', async ($, on) => {
+  const parts = (chats: string[]) => chats.map((chat, at) => ({ id: 20 + at, text: 'p', chat }))
+  const { clock, store } = world(on, {
+    [CARDS]: [
+      { id: 1, text: 'theirs', chat: 'c2' }, { id: 2, text: 'from before' }, { id: 3, text: 'theirs, done', chat: 'c2', done: true }, { id: 4, text: 'mine, done', chat: 'c1', done: true },
+      { id: 5, text: 'mine', chat: 'c1' }, { id: 6, text: 'p\n---\np', parts: parts(['c2', 'c1']) }, { id: 7, text: 'p\n---\np', parts: parts(['c4', 'c4']) },
+    ],
+  })
+  inApp(on, ['local_c1.json', 'local_c2.json', 'local_c4.json'])
+  const ran: string[][] = []
+  on('process.run', (_: any, e: any) => (ran.push([...e.argv]), { value: { exitCode: 1, stdout: '', stderr: '' } }))
+  await $.session.start(START)
+  await clock.advance(1000)
+  const ui: any = await $.ui.mount(BAND)
+  await ui.resize({ columns: 80, rows: 40, in: 'list' })
+  expect((await shownCards(ui)).map((k: string) => k.slice(-1)).join('')).toBe('2564137')
+  const inList = (await ui.findAll({ type: 'Text', in: 'list' })).map((t: any) => t.text)
+  expect(inList.filter((t: string) => /^(Running|To do|Done|From other chats|↗.*)$/.test(t))).toEqual(['Done', 'From other chats', '↗ Snow', '↗ Snow', '↗ Another chat'])
+  await ui.press({ key: 'session-1' })
+  expect(ran).toEqual([['explorer.exe', 'claude://claude.ai/epitaxy/local_c2']])
+  expect(store.get(CARDS)!.version).toBe(1) // only shown that way
+  await ui.unmount()
+})
+
+test('outside the app no card is from another chat', async ($, on) => {
+  world(on, { [CARDS]: [{ id: 1, text: 'a', chat: 'c2' }, { id: 2, text: 'b' }] })
+  await $.session.start(START)
+  const ui: any = await $.ui.mount(BAND)
+  expect((await shownCards(ui)).map((k: string) => k.slice(-1)).join('')).toBe('12')
+  expect(await ui.find({ type: 'Text', text: /↗|other chats/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [count, words, original] of [[59, 600, 'x'], [99, 200, 'x'], [240, 40, 'x'], [600, 5, 'x'], [250, 300, undefined]] as const)
+  test(`${count} ${original ? 'rewritten' : 'plain'} cards of another chat of ${words} words are all drawn`, async ($, on) => {
+    const cards = Array.from({ length: count }, (_, at) => ({ id: 140249661546331 + at, text: `card ${at} ${'long '.repeat(words)}`, chat: 'c3', ...(original && { original }) }))
+    const { clock } = world(on, { [CARDS]: cards })
+    inApp(on, ['local_c1.json', 'local_c3.json'])
+    await $.session.start(START)
+    await clock.advance(1000)
+    const ui = await $.ui.mount(BAND)
+    expect((await shownCards(ui)).length).toBe(count)
+    expect((await ui.find({ type: 'Text', text: /↗ A name/ })) !== undefined).toBe(count < 60)
+    await ui.unmount()
+  })

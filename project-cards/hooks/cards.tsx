@@ -12,6 +12,7 @@ type Item = {
   id: number
   tags: { text: string; color: string; fill: string }[]
   section: number
+  isDone?: true
   isSteady?: true
   isTagged: boolean
   parts: { text: string; thumbs: (string | null)[][] }[] | null
@@ -24,9 +25,10 @@ type Item = {
 }
 // The app's own cards lie over the list, unseen, to be pressed and selected. They leave only the handles free,
 // so the pointer comes here from those alone. `isStill` while a card is edited or some are selected: then none moves.
-// `heads` tells which sections, the running cards, the others and the done ones, have a heading, `head` lines high.
+// `heads` tells which sections, the running cards, those to do, the done ones and those of other chats, have a heading, `head`
+// lines high.
 // `room` is how many lines the app keeps free below while a card folds, so that the last ones are not cut.
-type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; heads: string[]; head: number; room: number; text: number; side: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
+type Props = { cards: Item[]; font: number; edits: number; isStill: boolean; pictures: string[]; thumb: { width: number; height: number }; fill: string; edge: string; run: { fill: string; edge: string }; others: { text: string; fill: string; edge: string }; heads: string[]; head: number; room: number; text: number; side: number; light: { source: string; steady: string; width: number; height: number; right: number; top: number } }
 type Held = { id: number; from: number; y: number; grab: number; isMoving: boolean }
 // The order while a card is held, and after that until the mod has stored it.
 type Live = { order: number[]; edits: number; held: Held | null; lit?: number; asked: number[]; check?: () => void; wish?: string; seen: Item[]; moves: Map<number, Move>; at: number; stop?: () => void }
@@ -43,7 +45,7 @@ export const make = () => {
   const ROW = 1.4 // the one with the buttons
   const CLEAR = '#00000000'
   const RUNNING = 0
-  const DONE = 2
+  const OTHERS = 3
   const MOVE_MS = 180
   // The app shows some 30 pictures a second, so only the last lines glide: more would come in leaps.
   const GLIDE = 4
@@ -54,7 +56,7 @@ export const make = () => {
   // Kept beside the instance's state, which is a frame behind: a quick press comes up before it is drawn.
   const lives = new WeakMap<object, Live>()
 
-  const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, heads, head, room, text, side, light }, surface) => {
+  const Cards: ClientModule<Props, object> = ({ cards, font, edits, isStill, pictures, thumb, fill, edge, run, others, heads, head, room, text, side, light }, surface) => {
     const { Box, Text } = surface.elements
     const live = lives.get(surface) ?? { order: [], edits, held: null, asked: [], seen: [], moves: new Map(), at: 0 }
     lives.set(surface, live)
@@ -169,8 +171,8 @@ export const make = () => {
     const moving = held?.isMoving ? list.find(card => card.id === held.id) : undefined
     // By name, since the app draws pictures here but does not list them among a client's elements.
     const drawing = (at: number) => h('Svg', { source: pictures[at]!, alt: '', width: 16, height: 16 })
-    const edgeOf = (card: Item) => (card.isLit ? 'claude' : card.section === RUNNING ? run.edge : edge)
-    const fillOf = (card: Item) => (card.section === DONE ? CLEAR : card.section === RUNNING ? run.fill : fill)
+    const edgeOf = (card: Item) => (card.isLit ? 'claude' : card.section === RUNNING ? run.edge : card.section === OTHERS ? others.edge : edge)
+    const fillOf = (card: Item) => (card.isDone ? CLEAR : card.section === RUNNING ? run.fill : card.section === OTHERS ? others.fill : fill)
     const draw = (card: Item, isHeld: boolean, isGhost = false) => {
       const tags = card.tags.length > 0 && (
         <Box flexDirection="row" height={1} gap={0.7}>
@@ -198,7 +200,7 @@ export const make = () => {
                     <Box flexGrow={1} height={0.05} backgroundColor={edge} />
                   </Box>
                 ),
-                part.text !== '' && <Text dimColor={isGhost || card.section === DONE}>{part.text}</Text>,
+                part.text !== '' && <Text dimColor={isGhost || card.isDone}>{part.text}</Text>,
                 part.thumbs.map(row => (
                   <Box flexDirection="row" height={thumb.height} alignItems="flex-end" gap={0}>
                     {row.map(source => (
@@ -250,8 +252,8 @@ export const make = () => {
         {list.flatMap((card, at) => [
           hasHead(list, at) && (
             <Box flexDirection="row" flexShrink={0} height={head} alignItems="center" gap={1}>
-              <Text size="footnote" color={card.section === RUNNING ? 'success' : undefined} dimColor={card.section !== RUNNING}>{heads[card.section]}</Text>
-              <Box flexGrow={1} height={0.05} backgroundColor={card.section === RUNNING ? run.edge : edge} />
+              <Text size="footnote" color={card.section === RUNNING ? 'success' : card.section === OTHERS ? others.text : undefined} dimColor={card.section !== RUNNING && card.section !== OTHERS}>{heads[card.section]}</Text>
+              <Box flexGrow={1} height={0.05} backgroundColor={card.section === RUNNING ? run.edge : card.section === OTHERS ? others.edge : edge} />
             </Box>
           ),
           card.parts === null ? (

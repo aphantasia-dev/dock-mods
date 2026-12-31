@@ -7,7 +7,7 @@ import type { Look } from './overlay'
 import { runSettings } from './settings'
 import type { Flow, Card, Deck, Picture, Run, Step } from '../types'
 import { checkPanel, hidePanel, isAway, isOff, look, PANEL, SELF, share, showPanel, startPanel, topRow } from './panel'
-import { findChat, findSelf, isAlone, watchChats } from './chat'
+import { findChat, findSelf, findTitle, isAlone, watchChats } from './chat'
 import { findProject, NO_FOLDER, projectName } from './project'
 
 const NO_CARDS: Deck = { key: '', cards: [], version: 0, steps: [], archive: [], archived: 0 }
@@ -114,6 +114,14 @@ let elsewhere = new Map<number, Run>()
 let runAt = 0
 const isRunning = ({ id }: Card) => running.has(id) || elsewhere.has(id)
 const nameOf = ({ name }: Run) => name ?? 'Other session'
+// This chat, and what the others are called whose cards are shown. A card without a chat is everyone's own.
+let ownChat: string | undefined
+const names = new Map<string, string>()
+type Made = Omit<Card, 'images'>
+const isOthers = (card: Made): boolean => (card.parts ? card.parts.every(isOthers) : ownChat !== undefined && card.chat !== undefined && card.chat !== ownChat)
+// Past this many cards the heading alone says so: with a name on each, the app would not draw them all.
+let isNaming = true
+const chatOf = (card: Made): string | undefined => card.chat ?? card.parts?.map(chatOf).find(chat => chat !== undefined)
 // The card the pointer was last beside: the ones around it can be moved.
 let near: number | undefined
 const OLD_PANE = 'project-cards' // of the versions before the shared panel
@@ -396,7 +404,7 @@ const MOVABLE_MAX = 250
 const NAMED_MAX = 100 // more cards than that have names only around the pointer, and do not fold by themselves
 const PRESSED_MAX = 60 // with more than that only the tag folds a card, not a press on its text
 const imagesOf = (cards: (Card | undefined)[]) => cards.flatMap(card => card?.images ?? [])
-const tagsCost = ({ id, original, done, parts, waits }: Card) => (foldable.has(id) ? (foldable.size < PRESSED_MAX ? 560 : 290) : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (waits ? 200 : 0) + (elsewhere.has(id) ? 200 : 0)
+const tagsCost = (card: Card, { id, original, done, parts, waits } = card) => (foldable.has(id) ? (foldable.size < PRESSED_MAX ? 560 : 290) : 0) + (original === undefined ? 0 : 160) + (done ? 130 : 0) + (parts ? 160 : 0) + (waits ? 200 : 0) + (elsewhere.has(id) ? 200 : isNaming && isOthers(card) ? 250 : 0)
 const shownTexts = (cards: Card[], thumbs: number) => {
   if (cards.length > MOVABLE_MAX) return
   const others = cards.reduce((sum, card) => sum + 220 + (cards.length < NAMED_MAX ? 125 : 0) + tagsCost(card) + imagesOf([card]).length * 150, thumbs + 6000)
@@ -413,13 +421,14 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const COMBINED = 'merged' // the app's purple for merged work
 const FILL = '#8989891f' // of a card, and its outline. Short, since the app counts what is drawn
 const SOFT = '#8989893d'
-const TINTS: Record<string, string> = { [COMBINED]: '#9676f029', claude: '#d9775726', success: '#4caf4a26', warning: '#d9a02129', '': FILL } // behind a tag, by its color
+const OTHERS = { text: '#5a8ff0', fill: '#5a8ff012', edge: '#5a8ff05c' } // the cards of other chats
+const TINTS: Record<string, string> = { [COMBINED]: '#9676f029', claude: '#d9775726', success: '#4caf4a26', warning: '#d9a02129', '': FILL, [OTHERS.text]: '#5a8ff029' } // behind a tag, by its color
 const DONE = '✓ Done'
-// The running cards come first and the done ones last, each under a heading. Only shown that way: the order in the store stays,
+// The running cards come first, then this chat's own and its done ones, then those of other chats, under headings. Only shown that way: the order in the store stays,
 // so a card is back in its place when it is stopped or not done after all.
 const RUN = { fill: '#4caf4a1a', edge: '#4caf4a80' }
 const HEAD = 1.2 // lines
-const sectionOf = (card: Card) => (isRunning(card) ? 0 : card.done ? 2 : 1)
+const sectionOf = (card: Card) => (isRunning(card) ? 0 : isOthers(card) ? 3 : card.done ? 2 : 1)
 const tagsRoom = (tags: { text: string }[]) => tags.reduce((sum, { text }) => sum + text.length + 2 * TAG_SIDES + 0.3 + TAG_GAP, 0) // columns, at most, with its outline
 const TAG_GAP = 0.7
 const TAG_SIDES = 1 // columns the tag's box is wider than its text, on each side
@@ -1193,6 +1202,7 @@ const claimCards = async ($: EngineInterface, cardsKey: string) => {
 const load = async ($: EngineInterface) => {
   const before = key
   key = `cards:${await findProject($, (from, to) => bringCards($, from, to))}`
+  ownChat = await findChat($)
   if (key !== before) await claimCards($, key).catch(() => undefined)
   await loadCards($, key)
 }
@@ -1212,6 +1222,15 @@ const dropDeleted = async ($: EngineInterface, isDeleted: (chat?: string) => boo
   if (isAny) await sweepImages($)
 }
 
+// The names of the chats that others' cards are from: a new one at once, and all of them now and then, since a chat can be renamed.
+const loadNames = async ($: EngineInterface, isTime: boolean) => {
+  const { cards } = await read($, deck)
+  const before = JSON.stringify([...names])
+  for (const chat of new Set(cards.filter(isOthers).map(card => chatOf(card)!)))
+    if (isTime || !names.has(chat)) names.set(chat, (await findTitle($, chat).catch(() => undefined)) ?? names.get(chat) ?? '')
+  if (JSON.stringify([...names]) !== before) $.ui.invalidate('ui.render')
+}
+
 const endUndo = async ($: EngineInterface) => {
   const shown = await read($, deck)
   if (shown.steps.length === 0) return
@@ -1224,8 +1243,9 @@ const tick = async ($: EngineInterface) => {
   await (entry === undefined ? loadEntry($) : saveEntry($)).catch(() => undefined)
   await saveEdit($).catch(() => undefined)
   await loadRuns($).catch(() => undefined)
-  await watchChats($, isDeleted => dropDeleted($, isDeleted)).catch(() => undefined)
+  const isTime = await watchChats($, isDeleted => dropDeleted($, isDeleted)).catch(() => false)
   await load($).catch(() => undefined)
+  await loadNames($, isTime).catch(() => undefined)
 }
 
 const setAdjusting = async ($: EngineInterface, isOn: boolean) => {
@@ -1372,6 +1392,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
   const bodyColumns = e.props.bodyColumns - GUTTER
   const isTheirs = (card: Card) => Number(!running.has(card.id)) // below the ones this session works on
   const cards = stored.toSorted((a, b) => sectionOf(a) - sectionOf(b) || isTheirs(a) - isTheirs(b))
+  isNaming = cards.length < PRESSED_MAX
   const adjusts = await read($, isAdjusting)
   const add = async (typed: string) => {
     let card: Card | undefined
@@ -1711,12 +1732,14 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       thumbsLeft -= source.length
       listedThumbs.set(image.file, source)
     }
+  const makerOf = (card: Card) => names.get(chatOf(card)!) || 'Another chat'
   // In fewer words where they would not fit in one line.
   const tagsOf = (card: Card, isOther = false) => {
     const fold = folds.get(card.id)?.names[isOther ? 1 : 0]
     const run = elsewhere.get(card.id)
     const texts = (isShort: boolean) => [
       { of: 'session', text: run && `↗ ${cut(nameOf(run), isShort ? 14 : 30)}`, color: 'success' },
+      { of: 'session', text: !run && isNaming && isOthers(card) && `↗ ${cut(makerOf(card), isShort ? 14 : 30)}`, color: OTHERS.text },
       { of: 'waits', text: card.waits && !card.done && !isRunning(card) && `◷ ${isShort ? '' : 'Waiting for '}${card.waits}`, color: 'warning' },
       { of: 'parts', text: card.parts && `❐ ${card.parts.length} cards${isShort ? '' : ' combined'}`, color: COMBINED },
       { of: 'words', text: waiting.has(card.id) ? '✦ Adjusting…' : card.original !== undefined && (isShort ? '✦ AI' : '✦ Enhanced with AI'), color: 'claude' },
@@ -1743,6 +1766,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
       id: card.id,
       tags: tagsOf(card).map(({ text, color }) => ({ text, color, fill: TINTS[color]! })),
       section: sectionOf(card),
+      ...(isDone(card) && { isDone: true }),
       ...(elsewhere.has(card.id) && !running.has(card.id) && { isSteady: true }),
       isTagged: isTagged(card),
       parts: at >= from && at < to && card !== edited ? parts.map(part => ({ text: part.text, thumbs: part.thumbs.map(row => row.map(({ file }) => listedThumbs.get(file) ?? null)) })) : null,
@@ -1793,15 +1817,16 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     named('Save', <Button key="save" label="Save" onPress={() => change(edit?.text ?? '')}>{Svg ? '✓' : 'Save'}</Button>, { right: 10.1 }),
   ]
   // The cards that are neither running nor done have a heading only below running ones.
-  const heads = ['Running', cards.some(card => sectionOf(card) === 0) ? 'To do' : '', 'Done']
+  const heads = ['Running', cards.some(card => sectionOf(card) === 0) ? 'To do' : '', 'Done', 'From other chats']
   const headOf = (at: number, isListed = false) => {
     const section = sectionOf(cards[at]!)
+    const color = section === 0 ? 'success' : section === 3 ? OTHERS.text : undefined
     return (
       heads[section] !== '' &&
       (at === 0 || sectionOf(cards[at - 1]!) !== section) && (
         <Box key={`head-${section}`} flexDirection="row" flexShrink={0} height={HEAD} alignItems="center" gap={1}>
-          {!isListed && <Text size="footnote" color={section === 0 ? 'success' : undefined} dimColor={section !== 0}>{heads[section]}</Text>}
-          {!isListed && <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : SOFT} />}
+          {!isListed && <Text size="footnote" color={color} dimColor={!color}>{heads[section]}</Text>}
+          {!isListed && <Box flexGrow={1} height={0.05} backgroundColor={section === 0 ? RUN.edge : section === 3 ? OTHERS.edge : SOFT} />}
         </Box>
       )
     )
@@ -1905,9 +1930,11 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
     const split = tagButton('split', 'Split again', pill('parts', COMBINED), () => separateCard($, cardsKey, card.id))
     const done = tagButton('done', 'Not done yet', pill('done', 'success'), () => markDone($, cardsKey, [card.id], false))
     // Only a session of the app has a link to go to.
-    const canGo = /^local_[\w-]+$/.test(run?.host ?? '')
-    const goName = run ? `${canGo ? 'Go to ' : ''}${cut(nameOf(run), Math.min(36, Math.max(8, Math.floor(bodyColumns) - 12)))}` : ''
-    const go = run && (canGo ? tagButton('session', goName, pill('session', 'success'), () => openSession($, run.host!)) : pill('session', 'success'))
+    const maker = run ?? (isNaming && isOthers(card) ? { name: makerOf(card), host: `local_${chatOf(card)}` } : undefined)
+    const canGo = /^local_[\w-]+$/.test(maker?.host ?? '')
+    const goName = maker ? `${canGo ? 'Go to ' : ''}${cut(maker.name ?? 'Other session', Math.min(36, Math.max(8, Math.floor(bodyColumns) - 12)))}` : ''
+    const goPill = pill('session', run ? 'success' : OTHERS.text)
+    const go = maker && (canGo ? tagButton('session', goName, goPill, () => openSession($, maker.host!)) : goPill)
     const tag = tags.length > 0 && (
       <Box flexDirection="row" height={1} alignItems="center" gap={TAG_GAP}>
         {go && (isNamed ? named(goName, go, pastTags('session', goName), `session-${id}`) : go)}
@@ -2005,8 +2032,8 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
         flexDirection="column"
         gap={2 * ENDS.gap}
         borderStyle="single"
-        borderColor={isListed ? CLEAR : card === edited || place ? 'claude' : isRunning(card) ? RUN.edge : SOFT}
-        backgroundColor={isListed || isDone(card) ? CLEAR : isRunning(card) ? RUN.fill : FILL}
+        borderColor={isListed ? CLEAR : card === edited || place ? 'claude' : isRunning(card) ? RUN.edge : isOthers(card) ? OTHERS.edge : SOFT}
+        backgroundColor={isListed || isDone(card) ? CLEAR : isRunning(card) ? RUN.fill : isOthers(card) ? OTHERS.fill : FILL}
         paddingLeft={isListed ? 0 : PAD}
         paddingRight={PAD}
         paddingTop={PAD}
@@ -2101,7 +2128,7 @@ const draw = async ($: EngineInterface, e: any, next: any) => {
         <Box flexDirection="column">
           {/* As high as the app's own cards, by which the list finds the font. */}
           <Box position="absolute" left={0} right={0} top={0} bottom={0} flexDirection="column">
-            <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, heads, head: HEAD, room: spare, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
+            <Client key="list" height="100%" module="./cards.tsx" props={{ cards: listed, font, edits, isStill: !!edited || !!picks, pictures: PICTURES, thumb: THUMB, fill: FILL, edge: SOFT, run: RUN, others: OTHERS, heads, head: HEAD, room: spare, text: bodyColumns - BESIDE, side: SIDE, light: { source: LIGHT_PICTURE, steady: STEADY_PICTURE, ...LIGHT, ...LIGHT_PLACE } }} />
           </Box>
           <Box flexDirection="column" marginLeft={HANDLE} gap={1}>
             {cards.flatMap((card, at) => [headOf(at, true), cardRow(card, movable![at], true, listed[at]!.parts === null ? undefined : CLEAR)])}

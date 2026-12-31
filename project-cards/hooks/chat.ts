@@ -50,6 +50,14 @@ async function findRecords($: EngineInterface, chat: string) {
       for (const folder of await inside(account)) if (await $.fs.exists(`${folder}/local_${chat}.json`)) return folder
   return undefined
 }
+// What the chat is called in the app now, also when it is closed.
+export async function findTitle($: EngineInterface, chat: string): Promise<string | undefined> {
+  const own = await findChat($)
+  records ??= own && (await findRecords($, own))
+  if (records === undefined) return undefined
+  const { title } = JSON.parse(await $.fs.read(`${records}/local_${chat}.json`))
+  return typeof title === 'string' && title !== '' ? title : undefined
+}
 async function findDeleted($: EngineInterface, chat: string) {
   records ??= await findRecords($, chat)
   if (records === undefined) return new Set<string>()
