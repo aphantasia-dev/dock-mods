@@ -33,11 +33,11 @@
   let isTouched = matchMedia('(prefers-reduced-motion: reduce)').matches
   range.addEventListener('pointerdown', () => { isTouched = true }); range.addEventListener('input', () => { isTouched = true; show() })
   const start = performance.now()
-  const greet = now => { // slides in once on its own, so people see that it moves
+  const sway = now => { // back and forth on its own, until someone takes it
     if (isTouched) return
-    const t = Math.min(Math.max((now - start) / 1600, 0), 1); range.value = 62 * (1 - (1 - t) ** 3); show()
-    if (t < 1) requestAnimationFrame(greet)
+    range.value = 50 - 42 * Math.cos((now - start) / 8400 * 2 * Math.PI); show()
+    requestAnimationFrame(sway)
   }
-  show(); requestAnimationFrame(greet)
+  show(); requestAnimationFrame(sway)
 </script>
 </html>
