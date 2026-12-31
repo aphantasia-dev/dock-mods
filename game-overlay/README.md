@@ -2,7 +2,7 @@
 
 Your Claude chats over a game or any other program, for the Code tab of the Claude desktop app. **Ctrl+Shift+Space** opens it, and the same keys take you back to the game. You can choose other keys.
 
-[![A slider over a game: on the left the overlay is on, with chats, a conversation and cards; on the right it is off](../docs/overlay.webp)](https://aphantasia-dev.github.io/dock-mods/slider/)
+[![A slider over a game: on the left the overlay is on, with chats, a conversation and cards; on the right it is off](https://aphantasia-dev.github.io/dock-mods/overlay.svg)](https://aphantasia-dev.github.io/dock-mods/slider/)
 
 **[Drag the slider yourself](https://aphantasia-dev.github.io/dock-mods/slider/)**
 

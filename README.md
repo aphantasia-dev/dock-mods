@@ -23,7 +23,7 @@ Five small mods that you can mix as you like. Take one, take all, and switch the
 | <img src="docs/icons/overlay.svg" width="36" alt=""> | **[Overlay](game-overlay)** | Your chats, cards and notes over a game, opened with Ctrl+Shift+Space. |
 
 <p align="center">
-  <a href="https://aphantasia-dev.github.io/dock-mods/slider/"><img src="docs/overlay.webp" alt="A slider over a game: on the left the overlay is on, with chats, a conversation and cards; on the right it is off"></a><br>
+  <a href="https://aphantasia-dev.github.io/dock-mods/slider/"><img src="https://aphantasia-dev.github.io/dock-mods/overlay.svg" alt="A slider over a game: on the left the overlay is on, with chats, a conversation and cards; on the right it is off"></a><br>
   <b><a href="https://aphantasia-dev.github.io/dock-mods/slider/">Drag the slider yourself</a></b><br>
   <sub>Game in the background: <a href="https://commons.wikimedia.org/wiki/File:Ace_Combat_7_Skies_Unknown_gameplay.png">Ace Combat 7: Skies Unknown</a> © Bandai Namco Entertainment America, <a href="https://creativecommons.org/licenses/by/3.0">CC BY 3.0</a>, darkened and shown with our overlay on top. Not affiliated with or endorsed by Bandai Namco.</sub>
 </p>
@@ -157,4 +157,4 @@ The **Update** button came with version 0.5.0 of the toolbar. If yours is older,
 
 ## License
 
-[MIT](LICENSE), except for Microsoft's files in `game-overlay/hooks/parts`, which have their own license there, and the Ace Combat 7 picture in `docs/overlay.webp` and `docs/slider`, which is under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0).
+[MIT](LICENSE), except for Microsoft's files in `game-overlay/hooks/parts`, which have their own license there, and the Ace Combat 7 picture in `docs/overlay.svg`, `docs/overlay.webp` and `docs/slider`, which is under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0).
