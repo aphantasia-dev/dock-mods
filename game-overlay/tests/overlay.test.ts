@@ -1,3 +1,4 @@
+import { readTalk, talkOf } from '../hooks/talk'
 import { expect, mock, test } from 'claude-code/testing'
 
 const DATA = 'C:/Users/me/.claude/plugins/data/game-overlay-shop/live'
@@ -68,7 +69,7 @@ test('only the first of the chats that are there starts the window', async ($: a
 })
 
 test('the chat shown passes on what was said, without what the app adds', async ($: any, on: any) => {
-  const use = (name: string) => ({ name })
+  const use = (tool: string) => ({ tool })
   const { clock, get } = world(on, { open: { isOpen: true, chosen: 'local_b', leader: 'local_a', opened: '1' }, messages: [
     { role: 'user', text: '<system-reminder>secret\nlines</system-reminder>Make it <b>', toolUses: [] },
     { role: 'assistant', text: '', toolUses: [use('Read')] },
@@ -226,4 +227,52 @@ test('/overlay shows and changes the settings, and says why keys cannot be taken
   for (const right of ['C', 'Shift+C', 'Ctrl+C', 'F9', 'Shift+Tab', 'Alt+1']) expect(await run(`keys ${right}`)).toBe(`Keys: ${right}`)
   for (const wrong of ['ctrl', 'ctrl+shift', 'ctrl+ctrl+c', 'ctrl+shift+enter', 'hello']) expect(await run(`keys ${wrong}`)).toContain(`Keys cannot be "${wrong}"`)
   expect(options().keys).toBe('Alt+1')
+})
+
+// As Claude keeps a chat: one line each, with the line before it.
+const stamp = (kind: string) => btoa(`\b\x04\x12\x10\n\x0eB${String.fromCharCode(kind.length)}${kind}${'\0'.repeat(80)}`)
+const line = (uuid: string, parentUuid: string | null, type: string, content: unknown, more = {}) => `${JSON.stringify({ uuid, parentUuid, type, message: { content }, ...more })}\n`
+const thinks = (kind: string, thinking: string) => [{ type: 'thinking', thinking, signature: stamp(kind) }]
+
+test('the file of a chat gives every word, what is sent while Claude works too, and never the thinking', () => {
+  const talk = talkOf()
+  talk.add('cut in half"}\n' + line('a', null, 'user', 'Build it'))
+  talk.add(line('b', 'a', 'assistant', thinks('thinking', 'PRIVATE')) + line('c', 'b', 'assistant', thinks('narration', 'I start with the wall.')) + line('c2', 'c', 'assistant', [{ type: 'thinking', thinking: 'PRIVATE', signature: 'no stamp' }]))
+  talk.add(line('d', 'c2', 'assistant', [{ type: 'tool_use', name: 'Bash' }]) + line('e', 'd', 'user', [{ type: 'tool_result', content: 'ok' }]))
+  talk.add(line('f', 'e', 'attachment', undefined, { attachment: { type: 'queued_command', prompt: 'And paint it red' } }) + line('g', 'f', 'attachment', undefined, { attachment: { type: 'date' } }))
+  talk.add(line('h', null, 'user', 'This session is being continued', { logicalParentUuid: 'g', isCompactSummary: true }) + line('i', 'h', 'user', 'For Claude only', { isMeta: true }))
+  talk.add(line('x', 'i', 'user', 'Taken back') + line('s', 'x', 'assistant', 'From a helper', { isSidechain: true }) + line('j', 'i', 'assistant', [{ type: 'text', text: 'Done.' }]) + line('k', 'j', 'user', [{ type: 'image' }]))
+  expect(talk.said(99).filter(({ text, tools }) => text || tools.length)).toEqual([
+    { role: 'user', text: 'Build it', tools: [] },
+    { role: 'assistant', text: 'I start with the wall.', tools: [] },
+    { role: 'assistant', text: '', tools: ['Bash'] },
+    { role: 'user', text: 'And paint it red', tools: [] },
+    { role: 'assistant', text: 'Done.', tools: [] },
+    { role: 'user', text: '(Picture)', tools: [] },
+  ])
+})
+
+test('a chat that was compacted keeps what was said before, even where the line before it is gone', () => {
+  const talk = talkOf()
+  talk.add(line('a', null, 'user', 'One') + line('b', null, 'system', undefined, { logicalParentUuid: 'gone' }) + line('c', 'b', 'user', 'Two'))
+  expect(talk.said(9).map(({ text }) => text)).toEqual(['One', 'Two'])
+  talk.add(line('d', null, 'user', 'Begun anew'))
+  expect(talk.said(9).map(({ text }) => text)).toEqual(['Begun anew'])
+})
+
+test('the file is read on from where it was, and not while a line is being written', async () => {
+  let file = line('a', null, 'user', 'One')
+  const reads: number[] = []
+  const $: any = { session: { info: async () => ({ transcriptPath: 'chat.jsonl' }) }, fs: { stat: async () => ({ size: file.length }), read: async (_: string, { offset, length }: any) => (reads.push(offset), file.slice(offset, offset + length)) } }
+  const talk = talkOf()
+  const texts = async () => (await readTalk($, talk, 99)).map(({ text }) => text)
+  expect(await texts()).toEqual(['One'])
+  const first = file.length
+  const next = line('b', 'a', 'user', 'Two')
+  file += next.slice(0, 9)
+  expect(await texts()).toEqual(['One'])
+  file += next.slice(9)
+  expect(await texts()).toEqual(['One', 'Two'])
+  await texts()
+  expect(reads).toEqual([0, first, first])
 })

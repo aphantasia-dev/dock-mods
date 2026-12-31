@@ -1,8 +1,9 @@
-import type { EngineInterface, Register, SessionMessage } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Act, Look, Room } from '../types'
 import { listen, parse, readJson } from './listen'
 import { filesOf, readSettings, runSettings } from './settings'
+import { readTalk, type Said, talkOf } from './talk'
 
 // Every open chat runs this. The window is one program for all of them, and they talk through files in the mod's own data folder:
 //   here/<chat>          renewed by each chat, so that the window knows who is there and ends when nobody is
@@ -67,16 +68,15 @@ const ownWords = (text: string) => {
   if (command) return `${command[1]} ${/<command-args>([^<]*)<\/command-args>/.exec(text)?.[1] ?? ''}`.trim()
   return text.replace(/<(system-reminder|local-command-[a-z]+|task-notification)>[\s\S]*?<\/\1>/g, '').replace(/<\/?pasted_content[^>]*>/g, '').trim()
 }
-const toRows = (messages: readonly SessionMessage[]) => {
+const toRows = (messages: readonly Said[]) => {
   const rows: Row[] = []
-  for (const { role, text, toolUses } of messages) {
+  for (const { role, text, tools } of messages) {
     const words = role === 'user' ? ownWords(text) : text.trim()
     if (words !== '') rows.push(role === 'user' ? { me: words } : { claude: words })
-    if (toolUses.length === 0) continue
-    const names = toolUses.map(use => use.name)
+    if (tools.length === 0) continue
     const last = rows.at(-1)
-    if (last?.steps) last.steps.push(...names)
-    else rows.push({ steps: names })
+    if (last?.steps) last.steps.push(...tools)
+    else rows.push({ steps: [...tools] })
   }
   return rows
 }
@@ -162,6 +162,13 @@ const run = async ($: EngineInterface) => {
     if (await isFresh($, `${data}/window`)) return
     const { exitCode, stderr } = await $.process.run(['powershell.exe', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', `${$.plugin.root}/hooks/overlay.ps1`], { env: { OVERLAY_DATA: data, OVERLAY_VERSION: version } })
     if (exitCode !== 0) $.ui.log(stderr, { to: 'debug' })
+  }
+  const talk = talkOf()
+  const readSaid = async (): Promise<readonly Said[]> => {
+    const said = await readTalk($, talk, 200).catch((): Said[] => [])
+    if (said.length > 0) return said
+    const messages = await $.session.messages({ last: 200 }) // no file, or one written in another way
+    return 'deny' in messages ? [] : messages.map(({ role, text, toolUses }) => ({ role, text, tools: toolUses.map(use => use.tool) }))
   }
   let room: Room | undefined
   let acts: Act[] = []
@@ -250,8 +257,7 @@ const run = async ($: EngineInterface) => {
           if (list) await write('list.json', list)
         }
         if (open.chosen === me) {
-          const messages = await $.session.messages({ last: 200 })
-          if (!('deny' in messages)) await write(`chats/${me}.json`, { id: me, isWorking, problem, asks: [...asks.values()].map(({ id, tool, input }) => ({ id, tool, input })), rows: toRows(messages).slice(-80) })
+          await write(`chats/${me}.json`, { id: me, isWorking, problem, asks: [...asks.values()].map(({ id, tool, input }) => ({ id, tool, input })), rows: toRows(await readSaid()).slice(-80) })
           if (tick % COMMAND_TICKS === 0 || !written.has(`chats/${me}.commands.json`)) await write(`chats/${me}.commands.json`, (await $.command.list()).map(({ name, description }) => ({ name, about: description.slice(0, 160) })))
         }
       }
